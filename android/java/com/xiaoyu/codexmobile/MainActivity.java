@@ -1,0 +1,3407 @@
+package com.xiaoyu.codexmobile;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.graphics.drawable.RippleDrawable;
+import android.text.TextUtils;
+import android.view.MotionEvent;
+import android.view.inputmethod.EditorInfo;
+import android.widget.HorizontalScrollView;
+import java.util.Locale;
+import android.app.Dialog;
+import android.app.DownloadManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.OpenableColumns;
+import android.speech.RecognizerIntent;
+import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.TextWatcher;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
+import android.text.style.TypefaceSpan;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Space;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Codex 远程：纯原生 Android UI（不使用 WebView）。
+ * 通过 HTTP + SSE 直接连接电脑端 codex-mobile 桥接服务。
+ */
+public class MainActivity extends Activity {
+    private static final int REQ_SCAN = 1001;
+    private static final int REQ_PAIR = 1002;
+    private static final int REQ_FILE = 1003;
+    private static final int REQ_VOICE = 1004;
+    private static final int REQ_STORAGE = 1005;
+    private static final int REQ_CAMERA = 1006;
+    private static final int REQ_CAMERA_PERMISSION = 1007;
+    private Uri capture;
+    private final ExecutorService uploads = Executors.newSingleThreadExecutor();
+
+    private static final String[] EFFORT_KEYS = {"low", "medium", "high", "xhigh", "max", "ultra", "persistent"};
+    private static final Map<String, String> EFFORT_ZH = new HashMap<>();
+    private static final Map<String, String> EFFORT_HINT = new HashMap<>();
+    static {
+        EFFORT_ZH.put("low", "低"); EFFORT_ZH.put("medium", "中"); EFFORT_ZH.put("high", "高");
+        EFFORT_ZH.put("xhigh", "超高"); EFFORT_ZH.put("max", "最大"); EFFORT_ZH.put("ultra", "极限"); EFFORT_ZH.put("persistent", "持续");
+        EFFORT_HINT.put("low", "响应最快，适合简单问答和快速修改。");
+        EFFORT_HINT.put("medium", "速度与思考深度平衡，日常推荐。");
+        EFFORT_HINT.put("high", "会花更多时间推理复杂问题。");
+        EFFORT_HINT.put("xhigh", "更深入的推理，适合复杂代码任务。");
+        EFFORT_HINT.put("max", "尽量深挖细节，耗时更长。");
+        EFFORT_HINT.put("ultra", "极限思考强度，适合最棘手的问题。");
+        EFFORT_HINT.put("persistent", "持续深度思考，耗时最长。");
+    }
+
+    // 颜色
+    private int cBg, cBg2, cCard, cCard2, cTx, cTx2, cTx3, cLine, cLine2, cUser, cPurple, cGreen, cRed;
+    private boolean dark = true;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newCachedThreadPool();
+    private SharedPreferences prefs;
+
+    // 连接与状态
+    private String baseUrl = "", token = "", themeMode = "dark";
+    private boolean online, ready, sseStarted, selecting, foreground, following = true;
+    private String connectionIssue = "";
+    private int snapshotVersion, eventRevision, modelRevision;
+    private final Runnable retryConnect = this::loadState;
+    private final Runnable checkExternal = this::refreshReadOnly;
+    private final Runnable checkBridge = () -> { if (foreground && online && !ready) loadState(); };
+    private volatile boolean destroyed;
+    private PairingLink connection;
+    private volatile HttpURLConnection sseConn;
+    private JSONObject stateObj = new JSONObject();
+    private JSONObject curThread = null;
+    private JSONArray modelsArr = new JSONArray();
+    private JSONArray threadsArr = new JSONArray();
+    private JSONArray archivedArr = new JSONArray();
+    private volatile String cwd = "";
+    private String userName = "我", appName = "Codex 远程", effort = "medium", model = "", currentThreadId = "";
+
+    // 原生界面引用
+    private FrameLayout root;
+    private LinearLayout mainCol, msgBox, drawer, drawerList, pageBox;
+    private ScrollView scroll;
+    private View scrim, busyBar;
+    private TextView tvTopTitle, tvTopSub, tvBusyText, tvNote, tvPageTitle, tvBrand, tvDrawerName, tvDrawerStatus, tvDrawerAvatar, tvEmptyTitle, tvEmptySub;
+    private Glyph tvSend, mic, jumpLatest;
+    private LinearLayout composer, composeCard, composeTools, homeNav, homeIntro, inputs, toolbarTitle, attachmentRow;
+    private Glyph newButton, optionsButton;
+    private TextView profile;
+    private ImageView emptyIcon;
+    private LinearLayout promptRow, navContainer;
+    private HorizontalScrollView fileRail;
+    private static final String[][] DESTINATIONS = {
+        {"library", "资料库"}, {"folder", "项目"}, {"plugin", "插件"}, {"spark", "技能"},
+        {"filter", "MCP"}, {"photo", "图片"}, {"archive", "已归档"}, {"settings", "设置"}
+    };
+    private FrameLayout chatStage;
+    private TextView composerModel, composerEffort;
+    private EditText searchThreads;
+    private boolean showArchived, composing, keyboardShown, home, browseMore;
+    private float gestureX, gestureY;
+    private boolean swipeCandidate;
+    private String editTarget = "", draftOwner = "", pickerTarget = "";
+    private int selectionVersion, pageVersion, loadVersion;
+    private final Map<String, Draft> drafts = new HashMap<>();
+    private final Set<String> dirtyItems = new HashSet<>();
+    private boolean framePending;
+    private final List<String> shortcuts = new ArrayList<>();
+    private final ExecutorService images = Executors.newFixedThreadPool(2);
+    private final android.util.LruCache<String, Bitmap> thumbnails = new android.util.LruCache<String, Bitmap>(
+            (int)Math.min(16 * 1024 * 1024, Runtime.getRuntime().maxMemory() / 12)) {
+        @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
+    };
+    private final Map<String, List<java.lang.ref.WeakReference<ImageView>>> waitingImages = new HashMap<>();
+    private android.speech.tts.TextToSpeech speech;
+    private String speaking = "";
+    private Glyph speechButton;
+    private long speechRequest;
+    private static final class Draft {
+        String text = "", mode = "", warning = "";
+        int pending;
+        final List<String> files = new ArrayList<>();
+    }
+    private Draft draft() { return drafts.computeIfAbsent(draftOwner, k -> new Draft()); }
+    private EditText input;
+    private Dialog sheetDlg;
+    private boolean drawerOpen = false, pageOpen = false, sending = false;
+
+    // 消息实时视图
+    private final Map<String, TextView> assistantViews = new HashMap<>();
+    private final Map<String, TextView> traceViews = new HashMap<>();
+    private final Set<String> expandedTraces = new HashSet<>();
+    private boolean renderPending = false;
+
+    // 思考强度弹层编辑态
+    private String editModel = "", editEffort = "medium";
+    private String[] editEfforts = EFFORT_KEYS;
+    private SeekBar editSeek;
+    private TextView editEffortName, editEffortHint;
+    private Glyph editMinus, editPlus;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("codex_mobile", MODE_PRIVATE);
+        if (savedInstanceState != null) {
+            pickerTarget = savedInstanceState.getString("pickOwner", "");
+            String path = savedInstanceState.getString("capture");
+            if (path != null) capture = Uri.parse(path);
+        }
+        themeMode = prefs.getString("theme", "dark");
+        applyColorSet();
+        connection = PairingLink.parse(prefs.getString("url", null));
+        if (connection != null) {
+            baseUrl = connection.origin;
+            token = connection.token;
+            buildUi();
+            loadState();
+        } else {
+            showWelcome(null);
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        foreground = true;
+        scheduleStatusCheck();
+    }
+    @Override protected void onPause() {
+        foreground = false;
+        ui.removeCallbacks(checkExternal);
+        ui.removeCallbacks(checkBridge);
+        super.onPause();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("pickOwner", pickerTarget);
+        if (capture != null) out.putString("capture", capture.toString());
+    }
+
+    @Override
+    protected void onDestroy() {
+        destroyed = true;
+        ui.removeCallbacksAndMessages(null);
+        closeSheet();
+        try { if (sseConn != null) sseConn.disconnect(); } catch (Exception ignored) {}
+        stopSpeech();
+        uploads.shutdownNow();
+        images.shutdownNow();
+        waitingImages.clear(); thumbnails.evictAll();
+        io.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) thumbnails.evictAll();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (sheetDlg != null && sheetDlg.isShowing()) { closeSheet(); return; }
+        if (drawerOpen) { closeDrawer(); return; }
+        if (pageOpen) { closePage(); return; }
+        if (composing) { input.clearFocus(); setComposing(false); return; }
+        super.onBackPressed();
+    }
+
+    // ==================== 基础工具 ====================
+    private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+    private int sp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, getResources().getDisplayMetrics()); }
+
+    private void applyColorSet() {
+        dark = !"light".equals(effectiveTheme());
+        if (dark) {
+            cBg = 0xFF121212; cBg2 = 0xFF191919; cCard = 0xFF242424; cCard2 = 0xFF303030;
+            cTx = 0xFFF5F5F5; cTx2 = 0xFFD1D1D1; cTx3 = 0xFFA5A5A5; cLine = 0xFF303030; cLine2 = 0xFF424242;
+            cUser = 0xFF303030;
+        } else {
+            cBg = 0xFFFFFFFF; cBg2 = 0xFFFAFAFA; cCard = 0xFFFFFFFF; cCard2 = 0xFFF3F3F3;
+            cTx = 0xFF0D0D0D; cTx2 = 0xFF444444; cTx3 = 0xFF6B6B6B; cLine = 0xFFE5E5E5; cLine2 = 0xFFD4D4D4;
+            cUser = 0xFFEFF1F3;
+        }
+        cPurple = dark ? 0xFF98B9FF : 0xFF245DC5; cGreen = dark ? 0xFF62D8AD : 0xFF087E62; cRed = dark ? 0xFFFF928C : 0xFFC5332A;
+    }
+
+    private String effectiveTheme() {
+        if ("light".equals(themeMode)) return "light";
+        if ("system".equals(themeMode)) {
+            int night = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            return night == android.content.res.Configuration.UI_MODE_NIGHT_YES ? "dark" : "light";
+        }
+        return "dark";
+    }
+
+    private void applySystemBars() {
+        SystemBars.apply(getWindow(), dark, cBg, cBg);
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && !destroyed) applySystemBars();
+    }
+
+    private GradientDrawable roundBg(int fill, float radiusDp, int strokeColor) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) g.setStroke(Math.max(1, dp(1)), strokeColor);
+        return g;
+    }
+
+    private GradientDrawable topRoundBg(int fill, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        float r = dp(radiusDp);
+        g.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        return g;
+    }
+
+    private GradientDrawable circleBg(int fill, int strokeColor) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(fill);
+        if (strokeColor != 0) g.setStroke(Math.max(1, dp(1)), strokeColor);
+        return g;
+    }
+
+    private RippleDrawable touch(int fill, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(dark ? 0x24FFFFFF : 0x15000000),
+                roundBg(fill, radius, 0), roundBg(Color.WHITE, radius, 0));
+    }
+
+    private Glyph action(String icon, String label, View.OnClickListener listener) {
+        Glyph view = new Glyph(this, icon, cTx, 23);
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        view.setContentDescription(label);
+        view.setTooltipText(label);
+        view.setBackground(touch(0, 25));
+        view.setLayoutParams(llp(dp(48), dp(48)));
+        view.setOnClickListener(listener);
+        view.setFocusable(true);
+        return view;
+    }
+
+    private LinearLayout stack(boolean vertical) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        if (!vertical) box.setGravity(Gravity.CENTER_VERTICAL);
+        return box;
+    }
+    private LinearLayout.LayoutParams grow() { return new LinearLayout.LayoutParams(0, WRAP, 1f); }
+    private TextView single(String label, float size, int color, boolean bold) {
+        TextView tv = textView(label, size, color, bold);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        return tv;
+    }
+    private static String value(JSONObject object, String key, String fallback) {
+        if (object == null || object.isNull(key)) return fallback;
+        String s = object.optString(key, "");
+        return s.trim().isEmpty() || "null".equals(s) ? fallback : s;
+    }
+    private void hideKeyboard() {
+        View view = getCurrentFocus();
+        if (view != null) {
+            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(view.getWindowToken(), 0);
+            view.clearFocus();
+        }
+    }
+    private void focusInput() {
+        if (isReadOnly() || input == null) return;
+        input.requestFocus();
+        input.setSelection(input.length());
+        input.post(() -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT));
+    }
+    private void onChanged(EditText box, Runnable action) {
+        box.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { action.run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+    }
+
+    private TextView textView(String text, float sizeSp, int color, boolean bold) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
+        tv.setTextColor(color);
+        if (bold) tv.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        tv.setLineSpacing(dp(2), 1f);
+        return tv;
+    }
+
+    private LinearLayout.LayoutParams llp(int w, int h) { return new LinearLayout.LayoutParams(w, h); }
+    private LinearLayout.LayoutParams llpMargin(int w, int h, int l, int t, int r, int b) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
+        p.setMargins(dp(l), dp(t), dp(r), dp(b));
+        return p;
+    }
+    private FrameLayout.LayoutParams flp(int w, int h, int gravity) {
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(w, h);
+        p.gravity = gravity;
+        return p;
+    }
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    private String effortLabel(String e) { return EFFORT_ZH.containsKey(e) ? EFFORT_ZH.get(e) : (e == null ? "" : e); }
+
+    private String modelShort() { return modelShort(model); }
+    private String modelShort(String model) {
+        String n = model;
+        for (int i = 0; i < modelsArr.length(); i++) {
+            JSONObject m = modelsArr.optJSONObject(i);
+            if (m != null && model.equals(m.optString("id"))) { n = value(m, "displayName", model); break; }
+        }
+        n = n == null ? "GPT" : n.replaceFirst("(?i)^gpt[-\\s]*", "").replace('-', ' ').trim();
+        if (n.length() > 16) n = n.substring(0, 16);
+        StringBuilder sb = new StringBuilder();
+        for (String part : n.split(" ")) {
+            if (part.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+        }
+        return sb.length() > 0 ? sb.toString() : "GPT";
+    }
+
+    private String baseName(String p) {
+        if (p == null || p.isEmpty()) return "";
+        String s = p.replaceAll("[\\\\/]+$", "");
+        int i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        return i >= 0 ? s.substring(i + 1) : s;
+    }
+
+    private String fmtSize(long n) {
+        if (n < 1024) return n + " B";
+        if (n < 1048576) return String.format("%.1f KB", n / 1024.0);
+        return String.format("%.1f MB", n / 1048576.0);
+    }
+
+    private String enc(String s) { try { return URLEncoder.encode(s == null ? "" : s, "UTF-8"); } catch (Exception e) { return ""; } }
+
+    // ==================== 配对地址 ====================
+    private void openPairing(String scanned) {
+        closeSheet();
+        Intent it = new Intent(this, PairingActivity.class);
+        if (scanned == null) it.putExtra(PairingActivity.PASTE_EXTRA, true);
+        else it.putExtra(PairingActivity.URL_EXTRA, scanned);
+        startActivityForResult(it, REQ_PAIR);
+    }
+
+    private String versionName() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (PackageManager.NameNotFoundException e) { return ""; }
+    }
+
+    private void startScan() {
+        try {
+            Intent it = new Intent(this, ScanActivity.class);
+            startActivityForResult(it, REQ_SCAN);
+        } catch (Exception e) { toast("无法打开扫码： " + e.getMessage()); }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SCAN && resultCode == RESULT_OK && data != null) {
+            String url = data.getStringExtra(PairingActivity.URL_EXTRA);
+            if (PairingLink.parse(url) != null) openPairing(url);
+            else toast("二维码内容不是可用的配对地址");
+            return;
+        }
+        if (requestCode == REQ_PAIR && resultCode == RESULT_OK && data != null) {
+            PairingLink verified = PairingLink.parse(data.getStringExtra(PairingActivity.URL_EXTRA));
+            if (verified == null) return;
+            // New Activity, new SSE owner. Never mix callbacks or history from two computers.
+            prefs.edit().putString("url", verified.savedUrl()).apply();
+            recreate();
+            return;
+        }
+        if ((requestCode == REQ_VOICE || requestCode == REQ_FILE || requestCode == REQ_CAMERA)
+                && (!pickerTarget.equals(draftOwner) || isReadOnly())) {
+            discardCapture();
+            toast("对话已变化，未添加内容");
+            return;
+        }
+        if (requestCode == REQ_VOICE && resultCode == RESULT_OK && data != null) {
+            ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (list != null && !list.isEmpty() && input != null) {
+                String cur = input.getText().toString();
+                input.setText(cur + (cur.isEmpty() ? "" : " ") + list.get(0));
+                input.setSelection(input.getText().length());
+            }
+            return;
+        }
+        if (requestCode == REQ_FILE && resultCode == RESULT_OK) {
+            java.util.LinkedHashSet<Uri> picked = new java.util.LinkedHashSet<>();
+            ClipData selected = data == null ? null : data.getClipData();
+            if (data != null && data.getData() != null) picked.add(data.getData());
+            if (selected != null) for (int i = 0; i < selected.getItemCount(); i++) {
+                Uri item = selected.getItemAt(i).getUri();
+                if (item != null) picked.add(item);
+            }
+            if (picked.isEmpty()) toast("没有可读取的文件，请重新选择");
+            for (Uri item : picked) uploadPickedFile(item);
+        }
+        if (requestCode == REQ_CAMERA) {
+            if (resultCode == RESULT_OK && capture != null) uploadPickedFile(capture);
+            else {
+                if (resultCode == RESULT_OK) toast("未能读取照片，请重新拍摄");
+                discardCapture();
+            }
+        }
+    }
+
+    // ==================== 网络层 ====================
+    private String withToken(String path) {
+        return baseUrl + path + (path.contains("?") ? "&" : "?") + "t=" + enc(token);
+    }
+
+    private interface JsonCb { void onOk(JSONObject j); void onErr(String msg); }
+
+    private void apiGet(final String path, final JsonCb cb) {
+        io.execute(() -> request("GET", path, null, cb));
+    }
+
+    private void apiPost(final String path, final JSONObject body, final JsonCb cb) {
+        io.execute(() -> request("POST", path, body == null ? new JSONObject() : body, cb));
+    }
+
+    private void request(String method, String path, Object body, JsonCb cb) {
+        HttpURLConnection conn = null;
+        try {
+            conn = connection.open(path);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(60000);
+            conn.setRequestMethod(method);
+            conn.setRequestProperty("Accept", "application/json");
+            if (body != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                byte[] out = body instanceof byte[] ? (byte[]) body : body.toString().getBytes(StandardCharsets.UTF_8);
+                conn.setFixedLengthStreamingMode(out.length);
+                try (OutputStream os = conn.getOutputStream()) { os.write(out); }
+            }
+            int code = conn.getResponseCode();
+            if (code >= 300 && code < 400) { ui.post(() -> { if (!destroyed) cb.onErr("地址已变更，请重新粘贴配对链接"); }); return; }
+            if (code == 401 || code == 403) { ui.post(() -> { if (!destroyed) cb.onErr("配对已失效，请在更多里重新粘贴配对链接"); }); return; }
+            InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            String txt = readAll(is);
+            JSONObject j = txt.isEmpty() ? new JSONObject() : new JSONObject(txt);
+            if (code >= 400 || j.optBoolean("ok", true) == false) {
+                final String err = j.optString("error", "HTTP " + code);
+                ui.post(() -> { if (!destroyed) cb.onErr(err); });
+                return;
+            }
+            ui.post(() -> { if (!destroyed) cb.onOk(j); });
+        } catch (Exception e) {
+            ui.post(() -> { if (!destroyed) cb.onErr("无法连接电脑，请检查网络或在更多里更换配对链接"); });
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String readAll(InputStream is) throws Exception {
+        if (is == null) return "";
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+        return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private void loadState() {
+        if (destroyed) return;
+        ui.removeCallbacks(retryConnect);
+        final int ticket = ++snapshotVersion, revision = eventRevision;
+        apiGet("/api/state", new JsonCb() {
+            @Override public void onOk(JSONObject j) {
+                if (ticket != snapshotVersion || destroyed) return;
+                // An in-flight HTTP snapshot may predate a complete SSE selection or new deltas.
+                if (revision != eventRevision && online) { scheduleStatusCheck(); return; }
+                if (j.optJSONObject("state") == null) { onErr("电脑没有返回有效状态"); return; }
+                showSnapshot(j);
+                startSse();
+                refreshThreads();
+            }
+            @Override public void onErr(String msg) {
+                if (ticket != snapshotVersion || destroyed) return;
+                if (revision != eventRevision && online) { scheduleStatusCheck(); return; }
+                if (baseUrl.isEmpty()) { showWelcome(msg); return; }
+                if (!sseStarted || !online) {
+                    disconnected(msg);
+                    ui.postDelayed(retryConnect, 4500);
+                } else { toast(msg); scheduleStatusCheck(); }
+            }
+        });
+    }
+    private void disconnected(String msg) {
+        online = false;
+        connectionIssue = msg;
+        ui.removeCallbacks(checkExternal);
+        ui.removeCallbacks(checkBridge);
+        updateBusy();
+    }
+    private void showSnapshot(JSONObject snapshot) {
+        ++loadVersion;
+        ++modelRevision;
+        online = true;
+        connectionIssue = "";
+        ready = snapshot.optBoolean("ready", ready);
+        JSONObject state = snapshot.optJSONObject("state");
+        applyState(state);
+        curThread = snapshot.optJSONObject("thread");
+        if (curThread != null) {
+            String id = value(curThread, "id", "");
+            if (state != null && state.has("currentThreadId") && !currentThreadId.equals(id)) curThread = null;
+            else currentThreadId = id;
+        }
+        if (!draftOwner.equals(currentThreadId)) {
+            following = true; expandedTraces.clear();
+            closeSheet();
+        }
+        renderAll();
+        scheduleStatusCheck();
+    }
+    private void scheduleStatusCheck() {
+        ui.removeCallbacks(checkExternal);
+        ui.removeCallbacks(checkBridge);
+        if (destroyed || !foreground || !online) return;
+        if (!ready) ui.postDelayed(checkBridge, 5000);
+        else if (!isArchived() && isReadOnly()) ui.postDelayed(checkExternal, 5000);
+    }
+    private void refreshReadOnly() {
+        if (!online || destroyed || !foreground || !isReadOnly() || isArchived()) return;
+        final int version = selectionVersion, revision = eventRevision;
+        final String id = currentThreadId;
+        apiGet("/api/state", new JsonCb() {
+            @Override public void onOk(JSONObject snapshot) {
+                JSONObject t = snapshot.optJSONObject("thread");
+                if (foreground && online && revision == eventRevision && version == selectionVersion
+                        && isReadOnly() && !isArchived() && id.equals(value(t, "id", ""))
+                        && id.equals(value(snapshot.optJSONObject("state"), "currentThreadId", ""))) {
+                    showSnapshot(snapshot);
+                } else scheduleStatusCheck();
+            }
+            @Override public void onErr(String msg) { scheduleStatusCheck(); }
+        });
+    }
+
+    private void applyState(JSONObject st) {
+        if (st == null) return;
+        stateObj = st;
+        cwd = value(st, "cwd", cwd);
+        effort = value(st, "effort", value(st, "defaultEffort", "medium"));
+        model = value(st, "model", value(st, "defaultModel", ""));
+        userName = value(st, "userName", "我");
+        if (userName.isEmpty()) userName = "我";
+        appName = value(st, "appName", "Codex 远程");
+        if (appName.isEmpty()) appName = "Codex 远程";
+        JSONArray m = st.optJSONArray("models");
+        if (m != null) modelsArr = m;
+        JSONArray th = st.optJSONArray("threads");
+        if (th != null) threadsArr = th;
+        if (st.has("currentThreadId")) currentThreadId = value(st, "currentThreadId", "");
+        if (st.optJSONArray("archived") != null) archivedArr = st.optJSONArray("archived");
+    }
+
+    private void refreshThreads() {
+        final int ticket = ++loadVersion;
+        apiGet("/api/threads", new JsonCb() {
+            @Override public void onOk(JSONObject j) {
+                if (ticket != loadVersion) return;
+                JSONArray th = j.optJSONArray("threads");
+                if (th != null) threadsArr = th;
+                JSONArray ar = j.optJSONArray("archived");
+                archivedArr = ar != null ? ar : new JSONArray();
+                // List refreshes must never change the conversation bound to the composer.
+                try { stateObj.put("threads", threadsArr); stateObj.put("archived", archivedArr); } catch (Exception ignored) {}
+                updateBusy();
+                if (drawerOpen) renderDrawerList();
+            }
+            @Override public void onErr(String msg) {
+                if (ticket == loadVersion && drawerOpen) toast("无法刷新，当前显示上次的对话列表");
+            }
+        });
+    }
+
+    // ==================== SSE 实时流 ====================
+    private void startSse() {
+        if (sseStarted) return;
+        sseStarted = true;
+        Thread t = new Thread(() -> {
+            while (!destroyed) {
+                try {
+                    sseConn = connection.open("/api/events");
+                    sseConn.setConnectTimeout(8000);
+                    sseConn.setReadTimeout(45000); // Bridge heartbeat every 15 s.
+                    sseConn.setRequestProperty("Accept", "text/event-stream");
+                    sseConn.setRequestProperty("Cache-Control", "no-cache");
+                    if (sseConn.getResponseCode() != 200 || sseConn.getContentType() == null
+                            || !sseConn.getContentType().startsWith("text/event-stream")) throw new java.io.IOException();
+                    BufferedReader br = new BufferedReader(new InputStreamReader(sseConn.getInputStream(), StandardCharsets.UTF_8));
+                    String line; String ev = null; StringBuilder data = new StringBuilder();
+                    while (!destroyed && (line = br.readLine()) != null) {
+                        if (line.startsWith("event:")) ev = line.substring(6).trim();
+                        else if (line.startsWith("data:")) data.append(line.substring(5).trim());
+                        else if (line.isEmpty()) {
+                            if (ev != null && data.length() > 0) {
+                                final String fev = ev, fdata = data.toString();
+                                ui.post(() -> handleSse(fev, fdata));
+                            }
+                            ev = null; data.setLength(0);
+                        }
+                    }
+                } catch (Exception e) {
+                    // 断线重连
+                } finally {
+                    try { if (sseConn != null) sseConn.disconnect(); } catch (Exception ignored) {}
+                }
+                ui.post(() -> { if (!destroyed) disconnected("与电脑的连接已中断"); });
+                if (!destroyed) { try { Thread.sleep(1800); } catch (InterruptedException ignored) {} }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void handleSse(String ev, String data) {
+        if (destroyed) return;
+        try {
+            JSONObject d = new JSONObject(data);
+            if (d.has("threadId") && currentThreadId.equals(value(d, "threadId", "")) && !"notice".equals(ev)) ++eventRevision;
+            switch (ev) {
+                case "init":
+                    if (d.optJSONObject("state") == null) break;
+                    ++snapshotVersion;
+                    ++eventRevision;
+                    ui.removeCallbacks(retryConnect);
+                    showSnapshot(d);
+                    if (stateObj.optJSONArray("archived") == null) refreshThreads();
+                    break;
+                case "bridge":
+                    ready = d.optBoolean("online", false);
+                    updateBusy();
+                    scheduleStatusCheck();
+                    if (ready) loadState();
+                    break;
+                case "settings":
+                    if (d.has("threadId") && !currentThreadId.equals(value(d, "threadId", ""))) break;
+                    ++modelRevision;
+                    if (stateObj != null) {
+                        if (d.has("cwd")) stateObj.put("cwd", d.opt("cwd"));
+                        if (d.has("effort")) stateObj.put("effort", d.opt("effort"));
+                        if (d.has("model")) stateObj.put("model", d.opt("model"));
+                        if (d.has("userName")) stateObj.put("userName", d.opt("userName"));
+                        if (d.has("appName")) stateObj.put("appName", d.opt("appName"));
+                        if (d.optJSONArray("models") != null) stateObj.put("models", d.opt("models"));
+                    }
+                    applyState(stateObj);
+                    applyIdentity(); updateHeader();
+                    break;
+                case "threads":
+                    loadVersion++;
+                    stateObj.put("threads", d.optJSONArray("threads"));
+                    threadsArr = d.optJSONArray("threads") != null ? d.optJSONArray("threads") : new JSONArray();
+                    if (d.has("archived")) {
+                        archivedArr = d.optJSONArray("archived") != null ? d.optJSONArray("archived") : new JSONArray();
+                        stateObj.put("archived", archivedArr);
+                    }
+                    updateBusy();
+                    if (drawerOpen) renderDrawerList();
+                    break;
+                case "threadname":
+                    if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
+                        curThread.put("title", d.optString("title"));
+                        updateHeader();
+                    }
+                    for (int i = 0; i < threadsArr.length(); i++) {
+                        JSONObject th = threadsArr.optJSONObject(i);
+                        if (th != null && d.optString("threadId").equals(th.optString("id"))) th.put("title", d.optString("title"));
+                    }
+                    for (int i = 0; i < archivedArr.length(); i++) {
+                        JSONObject th = archivedArr.optJSONObject(i);
+                        if (th != null && d.optString("threadId").equals(th.optString("id"))) th.put("title", d.optString("title"));
+                    }
+                    if (drawerOpen) renderDrawerList();
+                    break;
+                case "turn":
+                    if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
+                        curThread.put("busy", d.optBoolean("busy", false));
+                        if (d.has("error")) { if (d.isNull("error")) curThread.remove("error"); else curThread.put("error", d.optString("error")); }
+                        if (d.optBoolean("busy", false)) { following = true; curThread.put("liveFiles", new JSONArray()); }
+                        renderMessages();
+                        updateBusy();
+                        if (!d.optBoolean("busy", false)) refreshThreads();
+                    }
+                    break;
+                case "item":
+                    if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
+                        JSONObject it = d.optJSONObject("item");
+                        if (it != null) {
+                            upsertItem(curThread, it);
+                            if ("assistant".equals(it.optString("kind")) && assistantViews.containsKey(it.optString("id"))) queueDelta(it);
+                            else scheduleRender();
+                        }
+                        updateBusy();
+                    }
+                    break;
+                case "delta":
+                    if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
+                        JSONObject it = findItem(curThread, d.optString("itemId"));
+                        if (it != null) {
+                            String field = d.optString("field", "text");
+                            String delta = d.optString("delta", "");
+                            if ("output".equals(field)) it.put("output", it.optString("output") + delta);
+                            else it.put("text", it.optString("text") + delta);
+                            queueDelta(it);
+                        }
+                    }
+                    break;
+                case "livefiles":
+                    if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
+                        curThread.put("liveFiles", d.optJSONArray("files") != null ? d.optJSONArray("files") : new JSONArray());
+                        scheduleRender();
+                    }
+                    break;
+                case "files":
+                    if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
+                        JSONObject fbt = curThread.optJSONObject("filesByTurn");
+                        if (fbt == null) { fbt = new JSONObject(); curThread.put("filesByTurn", fbt); }
+                        fbt.put(d.optString("turnId"), d.optJSONArray("files") != null ? d.optJSONArray("files") : new JSONArray());
+                        curThread.put("liveFiles", new JSONArray());
+                        renderMessages();
+                    }
+                    break;
+                case "notice":
+                    if ((!d.has("threadId") || currentThreadId.equals(value(d, "threadId", ""))) && !value(d, "text", "").isEmpty()) toast(d.optString("text"));
+                    break;
+                default: break;
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private JSONObject findItem(JSONObject thread, String id) {
+        JSONArray items = thread.optJSONArray("items");
+        if (items == null) return null;
+        for (int i = items.length() - 1; i >= 0; i--) {
+            JSONObject it = items.optJSONObject(i);
+            if (it != null && id.equals(it.optString("id"))) return it;
+        }
+        return null;
+    }
+
+    private void upsertItem(JSONObject thread, JSONObject item) {
+        JSONArray items = thread.optJSONArray("items");
+        if (items == null) { items = new JSONArray(); try { thread.put("items", items); } catch (Exception ignored) {} }
+        for (int i = items.length() - 1; i >= 0; i--) {
+            JSONObject old = items.optJSONObject(i);
+            if (old != null && old.optString("id").equals(item.optString("id"))) {
+                // 保留已有文本，按合并方式更新状态
+                try {
+                    Iterator<String> keys = item.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        Object v = item.opt(k);
+                        if (v != null && v != JSONObject.NULL) old.put(k, v);
+                    }
+                } catch (Exception ignored) {}
+                return;
+            }
+        }
+        items.put(item);
+    }
+
+    // ==================== 欢迎页与主界面 ====================
+    private void showWelcome(String err) {
+        applySystemBars();
+        root = new FrameLayout(this);
+        root.setBackgroundColor(cBg);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(28), dp(20), dp(28), dp(28));
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.mipmap.ic_launcher);
+        icon.setLayoutParams(llp(dp(88), dp(88)));
+        box.addView(icon);
+        TextView title = textView(appName, 24, cTx, true);
+        title.setGravity(Gravity.CENTER);
+        title.setLayoutParams(llpMargin(WRAP, WRAP, 0, 18, 0, 0));
+        box.addView(title);
+        TextView sub = textView("在手机上继续电脑里的对话", 14, cTx2, false);
+        sub.setGravity(Gravity.CENTER);
+        sub.setLayoutParams(llpMargin(WRAP, WRAP, 0, 8, 0, 0));
+        box.addView(sub);
+        if (err != null && !err.isEmpty()) {
+            TextView e = textView(err, 12.5f, cRed, false);
+            e.setGravity(Gravity.CENTER);
+            e.setLayoutParams(llpMargin(WRAP, WRAP, 0, 18, 0, 0));
+            box.addView(e);
+        }
+        TextView link = textView("粘贴配对链接", 16, cBg, true);
+        link.setGravity(Gravity.CENTER);
+        link.setBackground(roundBg(cTx, 26, 0));
+        link.setOnClickListener(v -> openPairing(null));
+        box.addView(link, llpMargin(Math.min(dp(310), getResources().getDisplayMetrics().widthPixels - dp(56)), dp(52), 0, 32, 0, 0));
+        TextView scan = textView("扫码连接电脑", 15, cTx, false);
+        scan.setGravity(Gravity.CENTER);
+        scan.setBackground(roundBg(cBg, 26, cLine2));
+        scan.setLayoutParams(llpMargin(link.getLayoutParams().width, dp(52), 0, 12, 0, 0));
+        scan.setOnClickListener(v -> startScan());
+        box.addView(scan);
+        TextView tip = textView("在电脑配对页复制链接或扫描二维码\n使用模拟器时，推荐粘贴链接", 13, cTx2, false);
+        tip.setGravity(Gravity.CENTER);
+        tip.setLayoutParams(llpMargin(WRAP, WRAP, 0, 18, 0, 0));
+        box.addView(tip);
+        ScrollView welcome = new ScrollView(this);
+        welcome.setFillViewport(true);
+        box.setGravity(Gravity.CENTER);
+        welcome.addView(box, new ScrollView.LayoutParams(MATCH, WRAP));
+        root.addView(welcome, new FrameLayout.LayoutParams(MATCH, MATCH));
+        setContentView(root);
+    }
+
+    private void rebuildThemedUi() {
+        int position = input.getSelectionStart(), previousScroll = scroll.getScrollY();
+        boolean atEnd = following;
+        ++pageVersion;
+        buildUi();
+        input.setText(draft().text);
+        input.setSelection(Math.max(0, Math.min(position, input.length())));
+        renderAttachments();
+        if (!atEnd) scroll.post(() -> scroll.scrollTo(0, previousScroll));
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (!"system".equals(themeMode) || dark == "dark".equals(effectiveTheme())) return;
+        closeSheet();
+        if (input != null) rebuildThemedUi();
+        else { applyColorSet(); showWelcome(null); }
+    }
+
+    private void buildUi() {
+        applyColorSet();
+        applySystemBars();
+        root = new FrameLayout(this);
+        root.setBackgroundColor(cBg);
+        mainCol = new LinearLayout(this);
+        mainCol.setOrientation(LinearLayout.VERTICAL);
+        mainCol.setClipChildren(false);
+        mainCol.setBackgroundColor(cBg);
+        root.addView(mainCol, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        drawerOpen = pageOpen = composing = keyboardShown = false;
+        root.setFocusableInTouchMode(true);
+        root.requestFocus();
+        LinearLayout header = stack(false);
+        header.setPadding(dp(10), dp(5), dp(10), dp(5));
+        Glyph menu = action("menu", "打开侧边栏", v -> openDrawer());
+        menu.setBackground(touch(cCard2, 24));
+        header.addView(menu);
+        toolbarTitle = stack(true);
+        toolbarTitle.setGravity(Gravity.CENTER);
+        toolbarTitle.setMinimumHeight(dp(48));
+        toolbarTitle.setBackground(touch(0, 18));
+        toolbarTitle.setOnClickListener(v -> openModelSheet(false));
+        toolbarTitle.setContentDescription("选择模型和思考强度");
+        LinearLayout brand = stack(false);
+        brand.setGravity(Gravity.CENTER);
+        tvTopTitle = single(appName, 17, cTx, true);
+        tvTopTitle.setMaxWidth(Math.min(dp(230), getResources().getDisplayMetrics().widthPixels - dp(200)));
+        brand.addView(tvTopTitle);
+        brand.addView(new Glyph(this, "down", cTx3, 14), llpMargin(dp(18), dp(18), 3, 0, 0, 0));
+        toolbarTitle.addView(brand, llp(WRAP, WRAP));
+        tvTopSub = single("正在连接", 12, cTx3, false);
+        toolbarTitle.addView(tvTopSub, llp(WRAP, WRAP));
+        header.addView(toolbarTitle, grow());
+        newButton = action("compose", "新建对话", v -> newThread());
+        header.addView(newButton);
+        optionsButton = action("more", "对话选项", v -> openMoreSheet());
+        header.addView(optionsButton);
+        profile = textView("我", 15, Color.WHITE, true);
+        profile.setGravity(Gravity.CENTER);
+        profile.setBackground(touch(dark ? 0xFF4859A5 : 0xFF4459AC, 24));
+        profile.setContentDescription("个人资料与设置");
+        profile.setOnClickListener(v -> openSettingsSheet());
+        header.addView(profile, llp(dp(48), dp(48)));
+        mainCol.addView(header, llp(MATCH, WRAP));
+        busyBar = buildBusyBar();
+        busyBar.setVisibility(View.GONE);
+        mainCol.addView(busyBar, llp(MATCH, WRAP));
+        chatStage = new FrameLayout(this);
+        scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        msgBox = stack(true);
+        msgBox.setPadding(dp(18), dp(8), dp(18), dp(10));
+        scroll.addView(msgBox, new ScrollView.LayoutParams(MATCH, WRAP));
+        chatStage.addView(scroll, flp(MATCH, MATCH, Gravity.TOP));
+        jumpLatest = action("latest", "回到最新消息", v -> { following = true; toBottom(); });
+        jumpLatest.setVisibility(View.GONE);
+        jumpLatest.setBackground(touch(cCard, 24));
+        jumpLatest.setElevation(dp(4));
+        FrameLayout.LayoutParams jump = flp(dp(48), dp(48), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        jump.bottomMargin = dp(10);
+        chatStage.addView(jumpLatest, jump);
+        scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            if (home) return;
+            following = msgBox.getHeight() - (y + scroll.getHeight()) < dp(80);
+            jumpLatest.setVisibility(following ? View.GONE : View.VISIBLE);
+        });
+        mainCol.addView(chatStage, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+        composer = stack(true);
+        composer.setGravity(Gravity.CENTER_HORIZONTAL);
+        composer.setClipChildren(false);
+        composer.setClipToPadding(false);
+        composer.setPadding(dp(15), dp(10), dp(15), dp(12));
+        composeCard = stack(true);
+        composeCard.setBackground(roundBg(dark ? 0xFF292929 : Color.WHITE, 29, dark ? 0 : cLine));
+        composeCard.setElevation(dp(dark ? 1 : 3));
+        composeCard.setPadding(dp(6), dp(5), dp(6), dp(5));
+        fileRail = new HorizontalScrollView(this);
+        fileRail.setHorizontalScrollBarEnabled(false);
+        attachmentRow = stack(false);
+        fileRail.addView(attachmentRow, new HorizontalScrollView.LayoutParams(WRAP, WRAP));
+        fileRail.setVisibility(View.GONE);
+        composeCard.addView(fileRail, llp(MATCH, WRAP));
+        inputs = stack(false);
+        inputs.setGravity(Gravity.BOTTOM);
+        inputs.addView(action("add", "添加文件与工具", v -> openPlusSheet()));
+        input = new EditText(this);
+        input.setHint("有问题，尽管问");
+        input.setContentDescription("输入消息");
+        input.setHintTextColor(cTx3);
+        input.setTextColor(cTx);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        input.setBackground(null);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        input.setMaxLines(5);
+        input.setMinHeight(dp(48));
+        input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        input.setPadding(dp(2), dp(9), dp(2), dp(9));
+        input.setOnFocusChangeListener((v, focused) -> setComposing(focused));
+        input.setOnClickListener(v -> setComposing(true));
+        onChanged(input, () -> { draft().text = input.getText().toString(); updateSendButton(); });
+        inputs.addView(input, grow());
+        mic = action("mic", "语音输入", v -> startVoice());
+        inputs.addView(mic);
+        tvSend = action("voice", "语音输入", v -> onSendClicked());
+        inputs.addView(tvSend);
+        composeCard.addView(inputs, llp(MATCH, WRAP));
+        composeTools = stack(false);
+        composeTools.setPadding(dp(6), 0, dp(2), 0);
+        composerModel = single("", 14, cTx, true);
+        composerModel.setGravity(Gravity.CENTER_VERTICAL);
+        composerModel.setPadding(dp(10), 0, dp(6), 0);
+        composerModel.setBackground(touch(0, 24));
+        composerModel.setOnClickListener(v -> openModelSheet(false));
+        composerModel.setContentDescription("选择模型");
+        int toolSpace = Math.min(dp(560), getResources().getDisplayMetrics().widthPixels - dp(30)) - dp(70);
+        composerModel.setMaxWidth(Math.min(dp(164), toolSpace / 2));
+        composeTools.addView(composerModel, llp(WRAP, dp(48)));
+        composerEffort = single("", 13, cPurple, false);
+        composerEffort.setPadding(dp(9), 0, dp(9), 0);
+        composerEffort.setGravity(Gravity.CENTER);
+        composerEffort.setBackground(touch(0, 20));
+        composerEffort.setContentDescription("思考强度");
+        composerEffort.setOnClickListener(v -> openModelSheet(true));
+        composerEffort.setMaxWidth(Math.min(dp(148), toolSpace / 2));
+        composeTools.addView(composerEffort, llp(WRAP, dp(48)));
+        composeTools.addView(new Space(this), grow());
+        composeTools.addView(action("expand", "展开输入框", v -> expandDraft()));
+        composeCard.addView(composeTools, llp(MATCH, WRAP));
+        composer.addView(composeCard, llp(Math.min(dp(560), getResources().getDisplayMetrics().widthPixels - dp(30)), WRAP));
+        tvNote = textView("", 11.5f, cTx3, false);
+        tvNote.setGravity(Gravity.CENTER);
+        composer.addView(tvNote, llpMargin(MATCH, WRAP, 0, 6, 0, 0));
+        mainCol.addView(composer, llp(MATCH, WRAP));
+        homeIntro = stack(true);
+        homeIntro.setGravity(Gravity.CENTER_HORIZONTAL);
+        promptRow = stack(false);
+        promptRow.setGravity(Gravity.CENTER);
+        homeIntro.addView(promptRow, llp(MATCH, WRAP));
+        mainCol.addView(homeIntro, new LinearLayout.LayoutParams(MATCH, 0, .82f));
+        homeNav = stack(true);
+        homeNav.setClipChildren(false);
+        homeNav.setClipToPadding(false);
+        homeNav.setGravity(Gravity.CENTER_HORIZONTAL);
+        homeNav.setPadding(dp(10), dp(7), dp(10), dp(14));
+        navContainer = stack(false);
+        navContainer.setPadding(dp(5), dp(5), dp(5), dp(5));
+        navContainer.setBackground(roundBg(dark ? 0xFF242424 : cCard, 36, cLine));
+        navContainer.setElevation(dp(3));
+        navContainer.setGravity(Gravity.CENTER);
+        homeNav.addView(navContainer, llp(WRAP, WRAP));
+        mainCol.addView(homeNav, llp(MATCH, WRAP));
+        readShortcuts();
+        rebuildNav();
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                boolean shown = insets.isVisible(android.view.WindowInsets.Type.ime());
+                if (keyboardShown && !shown && input.hasFocus() && sheetDlg == null && hasWindowFocus()) input.clearFocus();
+                keyboardShown = shown;
+            }
+            return v.onApplyWindowInsets(insets);
+        });
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (v != root) return;
+            if (Build.VERSION.SDK_INT < 30) {
+                boolean shown = getResources().getDisplayMetrics().heightPixels - (b - t) > dp(150);
+                if (keyboardShown && !shown && input.hasFocus() && sheetDlg == null) input.clearFocus();
+                keyboardShown = shown;
+            }
+            sizeInput();
+            if (keyboardShown && !home && following) toBottom();
+        });
+        chatStage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> fitGreeting());
+
+        // 抽屉遮罩与抽屉
+        scrim = new View(this);
+        scrim.setBackgroundColor(0x88000000);
+        scrim.setVisibility(View.GONE);
+        scrim.setOnClickListener(v -> closeDrawer());
+        root.addView(scrim, new FrameLayout.LayoutParams(MATCH, MATCH));
+        drawer = buildDrawer();
+        drawer.setVisibility(View.GONE);
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(Math.min(dp(460), (int) (getResources().getDisplayMetrics().widthPixels * .88f)), MATCH);
+        dlp.gravity = Gravity.START;
+        root.addView(drawer, dlp);
+
+        // 全屏页面（插件/资料库/项目）
+        pageBox = new LinearLayout(this);
+        pageBox.setOrientation(LinearLayout.VERTICAL);
+        pageBox.setClickable(true);
+        pageBox.setBackgroundColor(cBg);
+        pageBox.setVisibility(View.GONE);
+        root.addView(pageBox, new FrameLayout.LayoutParams(MATCH, MATCH));
+        pageOpen = false;
+
+        setContentView(root);
+        root.requestFocus();
+        renderAll();
+    }
+
+    private View buildBusyBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(16), dp(5), dp(16), dp(5));
+        bar.setBackgroundColor(cBg);
+        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        pb.setIndeterminateTintList(ColorStateList.valueOf(cTx2));
+        bar.addView(pb, llp(dp(16), dp(16)));
+        tvBusyText = textView("正在思考…", 12, cTx2, false);
+        tvBusyText.setSingleLine(true);
+        tvBusyText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tvBusyText.setLayoutParams(llpMargin(0, WRAP, 8, 0, 0, 0));
+        ((LinearLayout.LayoutParams) tvBusyText.getLayoutParams()).weight = 1f;
+        bar.addView(tvBusyText);
+        return bar;
+    }
+
+    private void toBottom() {
+        scroll.post(() -> { if (following && !home) scroll.scrollTo(0, Math.max(0, msgBox.getHeight() - scroll.getHeight())); });
+    }
+
+    private void sizeInput() {
+        if (root == null || root.getHeight() == 0 || input == null) return;
+        // The textbox scrolls internally. Always reserve the toolbar, attachment rail and IME space.
+        int fixed = dp(60 + 26 + 20) + (fileRail.getVisibility() == View.VISIBLE ? dp(56) : 0)
+                + (composeTools.getVisibility() == View.VISIBLE ? dp(48) : 0)
+                + (tvNote.getVisibility() == View.VISIBLE ? Math.max(dp(24), tvNote.getHeight()) : 0)
+                + (busyBar.getVisibility() == View.VISIBLE ? dp(29) : 0);
+        int lines = Math.min(5, Math.max(1, (root.getHeight() - fixed - dp(40)) / Math.max(1, input.getLineHeight())));
+        if (input.getMaxLines() != lines) input.setMaxLines(lines);
+    }
+    private void fitGreeting() {
+        if (!home || tvEmptyTitle == null || emptyIcon == null) return;
+        int available = chatStage.getHeight() - msgBox.getPaddingTop() - msgBox.getPaddingBottom();
+        int title = tvEmptyTitle.getLineHeight() * Math.max(1, tvEmptyTitle.getLineCount()) + dp(25);
+        boolean logo = available >= title + dp(63);
+        boolean project = !composing && !cwd.isEmpty() && available >= title + dp(38) + (logo ? dp(63) : 0);
+        emptyIcon.setVisibility(logo ? View.VISIBLE : View.GONE);
+        tvEmptySub.setVisibility(project ? View.VISIBLE : View.GONE);
+        tvEmptyTitle.setVisibility(available < title ? View.INVISIBLE : View.VISIBLE);
+    }
+
+    private void setComposing(boolean expanded) {
+        composing = expanded;
+        updateHome();
+    }
+
+    private void updateHome() {
+        if (homeNav == null) return;
+        boolean idle = home && !composing;
+        homeIntro.setVisibility(idle ? View.VISIBLE : View.GONE);
+        homeNav.setVisibility(idle ? View.VISIBLE : View.GONE);
+        profile.setVisibility(home ? View.VISIBLE : View.GONE);
+        optionsButton.setVisibility(home ? View.GONE : View.VISIBLE);
+        newButton.setVisibility(home ? View.GONE : View.VISIBLE);
+        composeTools.setVisibility((composing || !home) && !isReadOnly() ? View.VISIBLE : View.GONE);
+        tvNote.setVisibility(!home || !online || !ready ? View.VISIBLE : View.GONE);
+        msgBox.setGravity(home ? Gravity.CENTER_HORIZONTAL | (idle ? Gravity.BOTTOM : Gravity.CENTER_VERTICAL) : Gravity.TOP);
+        if (home) {
+            jumpLatest.setVisibility(View.GONE);
+            fitGreeting();
+        }
+        updateSendButton();
+    }
+
+    private void expandDraft() {
+        final String owner = draftOwner;
+        LinearLayout card = sheetCard("编辑消息");
+        EditText editor = makeInput("输入消息", input.getText().toString());
+        editor.setSingleLine(false);
+        editor.setGravity(Gravity.TOP | Gravity.START);
+        editor.setMinLines(6);
+        editor.setMaxLines(15);
+        editor.setSelection(editor.length());
+        card.addView(editor, llpMargin(MATCH, WRAP, 0, 0, 0, 14));
+        TextView done = makePrimary("完成");
+        done.setOnClickListener(v -> {
+            if (!owner.equals(draftOwner) || isReadOnly()) { closeSheet(); return; }
+            input.setText(editor.getText());
+            closeSheet(); focusInput();
+        });
+        card.addView(done, llp(MATCH, WRAP));
+        showSheetCard(card);
+        editor.requestFocus();
+        sheetDlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    }
+
+    private void readShortcuts() {
+        shortcuts.clear();
+        for (String id : prefs.getString("home.shortcuts", "").split(",")) {
+            if (shortcuts.size() >= 2) break;
+            for (String[] dest : DESTINATIONS) if (dest[0].equals(id) && !shortcuts.contains(id)) shortcuts.add(id);
+        }
+    }
+    private void toggleShortcut(String id) {
+        boolean removed = shortcuts.remove(id);
+        if (!removed) {
+            if (shortcuts.size() >= 2) { toast("最多固定两项，长按已固定的工具可移除"); return; }
+            shortcuts.add(id);
+        }
+        prefs.edit().putString("home.shortcuts", TextUtils.join(",", shortcuts)).apply();
+        rebuildNav();
+        if (browseMore) showDestinations();
+        toast(removed ? "已从底栏移除" : "已固定到底栏");
+    }
+    private void rebuildNav() {
+        navContainer.removeAllViews();
+        navItem("home", "首页", true, v -> { hideKeyboard(); setComposing(false); });
+        for (String id : shortcuts) for (String[] d : DESTINATIONS) if (id.equals(d[0]))
+            navItem(id, d[1], false, v -> destination(id));
+        navItem("grid", "更多", false, v -> showDestinations());
+    }
+    private void navItem(String id, String label, boolean selected, View.OnClickListener click) {
+        LinearLayout tab = stack(true);
+        tab.setGravity(Gravity.CENTER);
+        tab.setBackground(touch(selected ? (dark ? 0xFF3C3C3C : 0xFFEFEFEF) : 0, 30));
+        tab.setSelected(selected);
+        Glyph glyph = new Glyph(this, id, cTx, 23);
+        glyph.setSelected(selected);
+        tab.addView(glyph, llp(dp(27), dp(26)));
+        TextView caption = single(label, 12, cTx, selected);
+        caption.setGravity(Gravity.CENTER);
+        caption.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        tab.addView(caption, llp(MATCH, WRAP));
+        tab.setOnClickListener(click);
+        if (shortcuts.contains(id)) tab.setOnLongClickListener(v -> { toggleShortcut(id); return true; });
+        int width = Math.min(dp(90), (getResources().getDisplayMetrics().widthPixels - dp(34)) / (shortcuts.size() + 2));
+        int height = Math.max(dp(56), dp(36) + caption.getLineHeight());
+        navContainer.addView(tab, llp(width, height));
+    }
+    private void destination(String id) {
+        closeSheet();
+        switch (id) {
+            case "library": openLibraryPage(); break;
+            case "photo": openLibraryPage(1); break;
+            case "folder": openProjectsPage(); break;
+            case "plugin": openPluginsPage(0); break;
+            case "spark": openPluginsPage(1); break;
+            case "filter": openPluginsPage(2); break;
+            case "archive": showArchived = true; openDrawer(); break;
+            case "settings": openSettingsSheet(); break;
+        }
+    }
+    private void showDestinations() {
+        LinearLayout card = sheetCard("更多");
+        for (int i = 0; i < DESTINATIONS.length; i+=2) {
+            LinearLayout row = stack(false);
+            for (int j = i; j < i+2; j++) {
+                String[] d = DESTINATIONS[j];
+                LinearLayout tile = stack(true);
+                tile.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                tile.setPadding(dp(16), dp(11), dp(12), dp(11));
+                tile.setBackground(touch(cCard2, 20));
+                LinearLayout icons = stack(false);
+                icons.addView(new Glyph(this, d[0], cTx, 24), llp(dp(27), dp(27)));
+                icons.addView(new Space(this), grow());
+                boolean pinned = shortcuts.contains(d[0]);
+                if (pinned) icons.addView(new Glyph(this, "pin", cPurple, 17), llp(dp(22), dp(22)));
+                tile.addView(icons, llp(MATCH, WRAP));
+                tile.addView(single(d[1], 15, cTx, true), llpMargin(MATCH, WRAP, 0, 9, 0, 0));
+                tile.setOnClickListener(v -> destination(d[0]));
+                tile.setOnLongClickListener(v -> { toggleShortcut(d[0]); return true; });
+                LinearLayout.LayoutParams lp = llpMargin(0, WRAP, 4, 4, 4, 4);
+                lp.weight = 1;
+                row.addView(tile, lp);
+            }
+            card.addView(row, llp(MATCH, WRAP));
+        }
+        addHint(card, "长按工具可固定到底栏，最多两项。再次长按即可移除。");
+        card.addView(makeSheetRow("more", "对话选项", "新建对话、刷新连接或更换电脑", v -> openMoreSheet()));
+        showSheetCard(card);
+        browseMore = true;
+    }
+
+    // ==================== 抽屉 ====================
+    private LinearLayout drawerTabs, drawerShortcuts;
+    private ScrollView drawerScroll;
+
+    private EditText searchBox(LinearLayout host, String hint, Runnable changed) {
+        LinearLayout wrap = stack(false);
+        wrap.setBackground(roundBg(dark ? 0xFF292929 : 0xFFEFEFEF, 25, 0));
+        wrap.setPadding(dp(14), 0, 0, 0);
+        wrap.addView(new Glyph(this, "search", cTx3, 20), llp(dp(24), dp(24)));
+        EditText field = makeInput(hint, "");
+        field.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        field.setBackground(null);
+        field.setHintTextColor(cTx3);
+        field.setOnEditorActionListener((v, action, event) -> { hideKeyboard(); return true; });
+        field.setContentDescription(hint);
+        field.setMinHeight(dp(48));
+        wrap.addView(field, grow());
+        Glyph clear = action("close", "清空搜索", v -> field.setText(""));
+        clear.setVisibility(View.GONE);
+        wrap.addView(clear);
+        onChanged(field, () -> { clear.setVisibility(field.length() == 0 ? View.GONE : View.VISIBLE); changed.run(); });
+        host.addView(wrap, llpMargin(MATCH, WRAP, 2, 4, 2, 8));
+        return field;
+    }
+
+    private void tabs(LinearLayout host, String[] labels, int chosen, java.util.function.IntConsumer change) {
+        host.removeAllViews();
+        host.setBackground(roundBg(cCard2, 24, 0));
+        host.setPadding(dp(3), dp(3), dp(3), dp(3));
+        for (int i = 0; i < labels.length; ++i) {
+            final int index = i;
+            boolean selected = i == chosen;
+            TextView tab = single(labels[i], 14, selected ? cTx : cTx2, selected);
+            tab.setGravity(Gravity.CENTER);
+            tab.setSelected(selected);
+            tab.setBackground(touch(selected ? (dark ? 0xFF484848 : Color.WHITE) : 0, 22));
+            tab.setOnClickListener(v -> change.accept(index));
+            host.addView(tab, new LinearLayout.LayoutParams(0, dp(44), 1));
+        }
+    }
+
+    private LinearLayout buildDrawer() {
+        LinearLayout d = stack(true);
+        d.setBackgroundColor(cBg2);
+        d.setPadding(dp(12), dp(6), dp(12), dp(4));
+        d.setClickable(true);
+        d.setFocusableInTouchMode(true);
+        LinearLayout top = stack(false);
+        top.setPadding(dp(6), 0, 0, 0);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.mipmap.ic_launcher);
+        top.addView(icon, llpMargin(dp(32), dp(32), 0, 0, 8, 0));
+        tvBrand = single(appName, 18, cTx, true);
+        top.addView(tvBrand, grow());
+        top.addView(action("compose", "新建对话", v -> newThread()));
+        top.addView(action("close", "关闭侧边栏", v -> closeDrawer()));
+        d.addView(top, llp(MATCH, dp(54)));
+        drawerShortcuts = stack(true);
+        drawerScroll = new ScrollView(this);
+        searchThreads = searchBox(d, "搜索对话或项目", () -> {
+            drawerShortcuts.setVisibility(searchThreads.length() == 0 ? View.VISIBLE : View.GONE);
+            renderDrawerList(); drawerScroll.scrollTo(0, 0);
+        });
+        drawerShortcuts.addView(makeDrawerRow("library", "资料库", v -> openLibraryPage()));
+        drawerShortcuts.addView(makeDrawerRow("folder", "项目", v -> openProjectsPage()));
+        drawerShortcuts.addView(makeDrawerRow("plugin", "插件、技能和 MCP", v -> openPluginsPage()));
+        d.addView(drawerShortcuts, llp(MATCH, WRAP));
+        drawerTabs = stack(false);
+        d.addView(drawerTabs, llpMargin(MATCH, WRAP, 0, 8, 0, 6));
+        drawerList = stack(true);
+        drawerScroll.addView(drawerList, new ScrollView.LayoutParams(MATCH, WRAP));
+        d.addView(drawerScroll, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+        View separator = new View(this); separator.setBackgroundColor(cLine);
+        d.addView(separator, llp(MATCH, 1));
+        LinearLayout foot = stack(false);
+        foot.setBackground(touch(0, 16));
+        foot.setPadding(dp(6), dp(11), dp(8), dp(11));
+        foot.setContentDescription("打开设置");
+        foot.setOnClickListener(v -> { closeDrawer(); openSettingsSheet(); });
+        tvDrawerAvatar = textView("我", 15, Color.WHITE, true);
+        tvDrawerAvatar.setGravity(Gravity.CENTER);
+        tvDrawerAvatar.setBackground(circleBg(0xFF4859A5, 0));
+        foot.addView(tvDrawerAvatar, llp(dp(38), dp(38)));
+        LinearLayout acct = stack(true);
+        acct.setPadding(dp(12), 0, dp(6), 0);
+        tvDrawerName = single(userName, 15, cTx, true);
+        tvDrawerStatus = single("连接中…", 12, cTx3, false);
+        acct.addView(tvDrawerName); acct.addView(tvDrawerStatus);
+        foot.addView(acct, grow());
+        foot.addView(new Glyph(this, "settings", cTx, 22), llp(dp(28), dp(30)));
+        d.addView(foot, llp(MATCH, WRAP));
+        return d;
+    }
+
+    private View makeDrawerRow(String icon, String label, View.OnClickListener click) {
+        LinearLayout row = stack(false);
+        row.setMinimumHeight(dp(48));
+        row.setPadding(dp(10), dp(7), dp(10), dp(7));
+        row.setBackground(touch(0, 14));
+        row.setOnClickListener(click);
+        row.addView(new Glyph(this, icon, cTx, 22), llp(dp(25), dp(25)));
+        TextView tx = single(label, 15.5f, cTx, false);
+        tx.setPadding(dp(13), 0, 0, 0);
+        row.addView(tx, grow());
+        return row;
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            gestureX = event.getX(); gestureY = event.getY();
+            swipeCandidate = drawer != null && !pageOpen && !composing && (drawerOpen || gestureX <= dp(32));
+        } else if (action == MotionEvent.ACTION_MOVE && swipeCandidate) {
+            float dx = event.getX() - gestureX, dy = Math.abs(event.getY() - gestureY);
+            if (dy > dp(24) || event.getPointerCount() != 1) swipeCandidate = false;
+            else if ((drawerOpen ? -dx : dx) > dp(56) && Math.abs(dx) > dy * 2) {
+                swipeCandidate = false;
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel); cancel.recycle();
+                if (drawerOpen) closeDrawer(); else openDrawer();
+                return true;
+            }
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    private void openDrawer() {
+        if (drawer == null || drawerOpen) return;
+        hideKeyboard();
+        searchThreads.setText("");
+        renderDrawerList();
+        refreshThreads();
+        drawerOpen = true;
+        mainCol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        drawer.setVisibility(View.VISIBLE);
+        drawer.requestFocus();
+        drawer.setTranslationX(-drawer.getLayoutParams().width);
+        drawer.animate().translationX(0).setDuration(200).start();
+        scrim.setVisibility(View.VISIBLE);
+        scrim.setAlpha(0f);
+        scrim.animate().alpha(1f).setDuration(200).start();
+    }
+
+    private void closeDrawer() {
+        if (drawer == null || !drawerOpen) return;
+        hideKeyboard();
+        drawerOpen = false;
+        showArchived = false;
+        if (!pageOpen) mainCol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        drawer.animate().translationX(-drawer.getLayoutParams().width).setDuration(180).withEndAction(() -> { if (!drawerOpen) drawer.setVisibility(View.GONE); }).start();
+        scrim.animate().alpha(0f).setDuration(180).withEndAction(() -> { if (!drawerOpen) scrim.setVisibility(View.GONE); }).start();
+    }
+
+    private void renderDrawerList() {
+        if (drawerList == null) return;
+        drawerList.removeAllViews();
+        tabs(drawerTabs, new String[]{"聊天", "已归档"}, showArchived ? 1 : 0, index -> {
+            showArchived = index == 1; renderDrawerList(); drawerScroll.scrollTo(0, 0);
+        });
+        String query = searchThreads.getText().toString().trim().toLowerCase(Locale.ROOT);
+        JSONArray rows = showArchived ? archivedArr : threadsArr;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject th = rows.optJSONObject(i);
+            if (th == null || value(th, "id", "").isEmpty()) continue;
+            String text = value(th, "title", "新对话") + " " + value(th, "cwd", "");
+            if (!text.toLowerCase(Locale.ROOT).contains(query)) continue;
+            drawerList.addView(makeThreadRow(th, showArchived), llpMargin(MATCH, WRAP, 0, 0, 0, 2));
+        }
+        if (drawerList.getChildCount() == 0) {
+            addEmptyHint(drawerList, "search", query.isEmpty() ? (showArchived ? "还没有归档对话" : "还没有对话") : "未找到匹配的对话", query.isEmpty() ? "" : "可以尝试其他标题或项目名");
+        }
+    }
+
+    private void addEmptyHint(LinearLayout parent, String icon, String title, String hint) {
+        LinearLayout center = stack(true); center.setGravity(Gravity.CENTER);
+        center.setPadding(dp(12), dp(36), dp(12), dp(24));
+        center.addView(new Glyph(this, icon, cTx3, 28), llp(dp(42), dp(42)));
+        center.addView(textView(title, 16, cTx, true));
+        if (!hint.isEmpty()) center.addView(textView(hint, 13, cTx3, false), llpMargin(WRAP, WRAP, 0, 8, 0, 0));
+        parent.addView(center, llp(MATCH, WRAP));
+    }
+
+    private LinearLayout makeThreadRow(final JSONObject th, final boolean archived) {
+        final String id = th.optString("id");
+        boolean cur = !archived && (id.equals(currentThreadId) || (curThread != null && id.equals(curThread.optString("id"))));
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setPadding(dp(11), dp(9), dp(11), dp(9));
+        item.setBackground(touch(cur ? (dark ? 0xFF2C2C2C : 0xFFECECEC) : 0, 14));
+        item.setMinimumHeight(dp(54));
+        TextView name = textView(value(th, "title", "新对话"), 15, cTx, false);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        item.addView(name, llp(MATCH, WRAP));
+        String sub = baseName(value(th, "cwd", ""));
+        if (sub.isEmpty()) sub = "未知项目";
+        String thEff = th.optString("effort", "");
+        if (!thEff.isEmpty() && !"null".equals(thEff)) sub += " · " + effortLabel(thEff);
+        if (th.optBoolean("busy", false)) sub += " · 运行中";
+        if (archived) sub = "已归档 · " + sub;
+        TextView meta = textView(sub, 12, cTx3, false);
+        meta.setSingleLine(true);
+        meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        meta.setPadding(0, dp(2), 0, 0);
+        item.addView(meta, llp(MATCH, WRAP));
+        item.setOnClickListener(v -> { closeDrawer(); if (!id.equals(currentThreadId)) switchThread(id); });
+        item.setOnLongClickListener(v -> { openThreadActionsSheet(th, archived); return true; });
+        return item;
+    }
+
+    private void openThreadActionsSheet(JSONObject th, final boolean archived) {
+        final String id = th.optString("id");
+        LinearLayout card = sheetCard(th.optString("title", "对话"));
+        if (!archived && (th.optBoolean("busy") || id.equals(currentThreadId) && (isReadOnly() || isBusy()))) {
+            addHint(card, "对话仍在运行，完成后可重命名或归档。");
+        } else if (archived) {
+            card.addView(makeSheetRow("restore", "取消归档", "移回正常对话列表，电脑端同步恢复", v -> { closeSheet(); archiveThread(id, false); }));
+        } else {
+            card.addView(makeSheetRow("rename", "重命名", "修改对话标题", v -> renameDialog(id, value(th, "title", "新对话"))));
+            card.addView(makeSheetRow("archive", "归档对话", "移到「已归档」，电脑端同步隐藏", v -> { closeSheet(); archiveThread(id, true); }));
+        }
+        showSheetCard(card);
+    }
+
+    private void renameDialog(String id, String title) {
+        LinearLayout card = sheetCard("重命名对话");
+        EditText name = makeInput("对话标题", title);
+        name.setFilters(new android.text.InputFilter[]{ new android.text.InputFilter.LengthFilter(60) });
+        card.addView(name, llpMargin(MATCH, WRAP, 0, 0, 0, 12));
+        TextView confirm = makePrimary("保存");
+        confirm.setOnClickListener(v -> {
+            String next = name.getText().toString().trim();
+            if (next.isEmpty()) { name.setError("请输入对话标题"); return; }
+            final Dialog dialog = sheetDlg;
+            JSONObject body = new JSONObject();
+            try { body.put("threadId", id); body.put("title", next); } catch (Exception ignored) {}
+            v.setEnabled(false);
+            apiPost("/api/rename", body, new JsonCb() {
+                @Override public void onOk(JSONObject j) {
+                    if (sheetDlg == dialog) closeSheet();
+                    refreshThreads();
+                }
+                @Override public void onErr(String msg) { v.setEnabled(true); toast(msg); }
+            });
+        });
+        card.addView(confirm, llp(MATCH, WRAP));
+        showSheetCard(card);
+    }
+
+    private void archiveThread(final String threadId, final boolean archived) {
+        if (archived && threadId.equals(currentThreadId) && (isBusy() || isReadOnly() || sending)) {
+            toast("任务仍在运行，完成后再归档"); return;
+        }
+        final int version = selectionVersion;
+        JSONObject body = new JSONObject();
+        try { body.put("threadId", threadId); body.put("archived", archived); } catch (Exception ignored) {}
+        apiPost("/api/archive", body, new JsonCb() {
+            @Override public void onOk(JSONObject j) {
+                JSONObject state = j.optJSONObject("state");
+                if (version == selectionVersion && threadId.equals(currentThreadId) && state != null) {
+                    String selected = value(state, "currentThreadId", "");
+                    if (archived && selected.isEmpty()) {
+                        applyState(state);
+                        curThread = null; following = true; expandedTraces.clear();
+                        renderAll();
+                    } else if (!archived && threadId.equals(selected)) {
+                        // Only a fresh snapshot can distinguish an archive from a still-running desktop task.
+                        loadState();
+                    }
+                }
+                refreshThreads();
+                toast(archived ? "已归档，电脑端同步" : "已取消归档");
+            }
+            @Override public void onErr(String msg) { toast("操作失败：" + msg); }
+        });
+    }
+
+    // ==================== 状态刷新 ====================
+    private void applyIdentity() {
+        if (tvTopTitle == null) return;
+        tvTopTitle.setText(appName);
+        tvBrand.setText(appName);
+        tvDrawerName.setText(userName);
+        String u = userName.trim();
+        String initial = u.isEmpty() ? "我" : u.substring(0, u.offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT);
+        tvDrawerAvatar.setText(initial); profile.setText(initial);
+        if (tvEmptyTitle != null) tvEmptyTitle.setText(greeting());
+        if (tvEmptySub != null) { tvEmptySub.setText(baseName(cwd)); fitGreeting(); }
+        updateComposerNote();
+    }
+
+    private String greeting() {
+        return "我".equals(userName) ? "有什么可以帮你？" : "你好，" + userName;
+    }
+
+    private void updateComposerNote() {
+        if (tvNote == null) return;
+        String note = !online ? (connectionIssue.isEmpty() ? "正在连接电脑 · 连接设置" : "连接中断，正在重试 · 连接设置")
+                : !ready ? "正在等待电脑就绪" : isArchived() ? "归档对话仅供查看，可在对话选项中取消归档"
+                : isReadOnly() ? "电脑端正在处理，完成后自动刷新" : "请核实重要信息。";
+        tvNote.setText(note);
+        tvNote.setVisibility(!home || !online || !ready ? View.VISIBLE : View.GONE);
+        tvNote.setMinHeight(isReadOnly() || !online ? dp(48) : 0);
+        tvNote.setOnClickListener(!online ? v -> openSettingsSheet() : isArchived() ? v -> openMoreSheet()
+                : isReadOnly() ? v -> refreshReadOnly() : null);
+    }
+    private void updateHeader() {
+        if (tvTopSub == null) return;
+        String sub = modelShort() + " · " + effortLabel(effort);
+        if (!online) sub = connectionIssue.isEmpty() ? "正在连接" : "正在重新连接";
+        else if (!ready) sub = "电脑未就绪";
+        else if (isArchived()) sub = "已归档 · 只读";
+        else if (isReadOnly()) sub = "电脑端处理中 · 只读";
+        tvTopSub.setText(sub);
+        toolbarTitle.setContentDescription("选择模型和思考强度，" + sub);
+        boolean compact = getResources().getDisplayMetrics().widthPixels < sp(310);
+        composerModel.setText(modelShort() + (compact ? "" : " ﹀"));
+        composerEffort.setText((compact ? "" : "思考 · ") + effortLabel(effort));
+        if (!online) tvDrawerStatus.setText("连接已中断");
+        else if (!ready) tvDrawerStatus.setText("电脑未就绪");
+        else if (isBusy()) tvDrawerStatus.setText("正在处理任务…");
+        else tvDrawerStatus.setText("已连接" + (baseName(cwd).isEmpty() ? "" : " · " + baseName(cwd)));
+        if (tvEmptySub != null) { tvEmptySub.setText(baseName(cwd)); fitGreeting(); }
+        updateComposerNote();
+    }
+
+    private boolean isReadOnly() {
+        return isArchived() || (curThread == null ? !currentThreadId.isEmpty()
+                : curThread.optBoolean("readOnly") || curThread.optBoolean("externalBusy"));
+    }
+    private boolean isArchived() {
+        if (curThread != null && curThread.optBoolean("archived", false)) return true;
+        if (currentThreadId.isEmpty()) return false;
+        for (int i = 0; i < archivedArr.length(); i++)
+            if (currentThreadId.equals(value(archivedArr.optJSONObject(i), "id", ""))) return true;
+        return false;
+    }
+
+    private void bindDraft() {
+        if (draftOwner.equals(currentThreadId)) return;
+        ++selectionVersion;
+        ++snapshotVersion;
+        ++loadVersion;
+        ++modelRevision;
+        stopSpeech();
+        hideKeyboard();
+        draftOwner = currentThreadId;
+        input.setText(draft().text);
+        input.setSelection(input.length());
+        renderAttachments();
+    }
+    private void renderAttachments() {
+        if (attachmentRow == null) return;
+        attachmentRow.removeAllViews();
+        Draft d = draft();
+        if (!d.mode.isEmpty()) addAttachment(d.mode, "globe", () -> { d.mode = ""; renderAttachments(); });
+        for (String path : d.files) {
+            addAttachment(baseName(path), isImageName(path) ? "photo" : "file", () -> { d.files.remove(path); renderAttachments(); });
+        }
+        if (!d.warning.isEmpty()) addAttachment(d.warning, "file", () -> { d.warning = ""; renderAttachments(); });
+        if (d.pending > 0) {
+            TextView busy = textView("正在上传 " + d.pending + " 个文件…", 13, cTx2, false);
+            busy.setGravity(Gravity.CENTER);
+            attachmentRow.addView(busy, llpMargin(WRAP, dp(48), 12, 0, 12, 0));
+        }
+        fileRail.setVisibility(attachmentRow.getChildCount() == 0 ? View.GONE : View.VISIBLE);
+        updateSendButton();
+    }
+    private void addAttachment(String title, String icon, Runnable remove) {
+        LinearLayout chip = stack(false);
+        chip.setBackground(roundBg(dark ? 0xFF383838 : 0xFFF0F3F7, 18, 0));
+        chip.setPadding(dp(12), 0, 0, 0);
+        chip.addView(new Glyph(this, icon, cPurple, 19), llp(dp(22), dp(22)));
+        TextView name = single(title, 13, cTx, false);
+        name.setMaxWidth(dp(178));
+        name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        chip.addView(name, llpMargin(WRAP, WRAP, 6, 0, 0, 0));
+        chip.addView(action("close", "移除" + title, v -> remove.run()));
+        attachmentRow.addView(chip, llpMargin(WRAP, WRAP, 6, 4, 0, 3));
+    }
+
+    private boolean isBusy() { return curThread != null && curThread.optBoolean("busy", false); }
+
+    private String currentActivity() {
+        if (curThread == null) return "正在思考…";
+        JSONArray items = curThread.optJSONArray("items");
+        if (items != null) {
+            for (int i = items.length() - 1; i >= 0; i--) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                String kind = it.optString("kind");
+                String status = it.optString("status");
+                if ("command".equals(kind) && "inProgress".equals(status)) return "正在执行：" + firstLine(it.optString("command")).substring(0, Math.min(48, firstLine(it.optString("command")).length()));
+                if ("tool".equals(kind) && "inProgress".equals(status)) return "调用工具：" + it.optString("tool");
+                if ("subagent".equals(kind) && "inProgress".equals(status)) return "子代理工作中…";
+                if ("filechange".equals(kind) && "inProgress".equals(status)) return "正在应用文件修改…";
+                if ("websearch".equals(kind)) return "正在搜索：" + it.optString("query");
+                if (i == items.length() - 1) {
+                    if ("reasoning".equals(kind)) return "正在思考…";
+                    if ("assistant".equals(kind)) return "正在输出…";
+                }
+            }
+        }
+        return "正在思考…";
+    }
+
+    private String firstLine(String s) {
+        if (s == null) return "";
+        int i = s.indexOf('\n');
+        return i >= 0 ? s.substring(0, i) : s;
+    }
+
+    private void updateBusy() {
+        if (busyBar == null) return;
+        boolean busy = isBusy();
+        busyBar.setVisibility(busy ? View.VISIBLE : View.GONE);
+        if (busy && tvBusyText != null) tvBusyText.setText(currentActivity());
+        updateSendButton();
+        updateHeader();
+    }
+
+    private void updateSendButton() {
+        if (tvSend == null || input == null) return;
+        boolean archived = isReadOnly();
+        if (archived && input.hasFocus()) hideKeyboard();
+        if (input.isEnabled() == archived) input.setEnabled(!archived);
+        composeCard.setVisibility(archived ? View.GONE : View.VISIBLE);
+        input.setHint(archived ? (isArchived() ? "已归档 · 只读" : "电脑端正在处理 · 只读") : "有问题，尽管问");
+        inputs.getChildAt(0).setVisibility(archived ? View.GONE : View.VISIBLE);
+        composeTools.setVisibility((composing || !home) && !archived ? View.VISIBLE : View.GONE);
+        boolean busy = isBusy();
+        boolean content = !input.getText().toString().trim().isEmpty() || !draft().files.isEmpty();
+        boolean enabled = !archived && !selecting && !sending && (busy ? online : !content || (online && ready && draft().pending == 0));
+        String label = busy ? "停止生成" : content ? "发送消息" : "语音输入";
+        tvSend.setContentDescription(label);
+        tvSend.setTooltipText(label);
+        tvSend.setIcon(busy ? "stop" : content ? "send" : "voice", cBg, cTx);
+        tvSend.setEnabled(enabled);
+        tvSend.setAlpha(enabled ? 1 : .36f);
+        tvSend.setVisibility(archived ? View.GONE : View.VISIBLE);
+        mic.setVisibility(!archived && (content || busy) ? View.VISIBLE : View.GONE);
+        fileRail.setVisibility(!archived && attachmentRow.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+        sizeInput();
+    }
+
+    private void onSendClicked() {
+        if (isReadOnly() || sending || selecting) return;
+        if (isBusy()) { stopTurn(); return; }
+        if (input.getText().toString().trim().isEmpty() && draft().files.isEmpty()) { startVoice(); return; }
+        sendMessage();
+    }
+    private JSONObject selectionBody() {
+        JSONObject body = new JSONObject();
+        try { body.put("threadId", currentThreadId); } catch (Exception ignored) {}
+        return body;
+    }
+    private void sendMessage() {
+        if (input == null || selecting || sending || isReadOnly() || !ready || !online || !draftOwner.equals(currentThreadId)) return;
+        final Draft sent = draft();
+        if (sent.pending != 0) return;
+        String text = sent.text.trim();
+        final String original = sent.text, originalMode = sent.mode;
+        final List<String> files = new ArrayList<>(sent.files);
+        if (text.isEmpty() && files.isEmpty()) return;
+        if (!sent.mode.isEmpty()) text = "请联网搜索，核对资料并附上来源。如果无法联网请说明。\n" + text;
+        for (String path : files) text += "\n[附件] " + path;
+        sending = true;
+        updateSendButton();
+        following = true;
+        final int version = selectionVersion;
+        final String owner = draftOwner;
+        JSONObject body = selectionBody();
+        try { body.put("text", text); } catch (Exception ignored) {}
+        apiPost("/api/send", body, new JsonCb() {
+            @Override public void onOk(JSONObject j) {
+                sending = false;
+                if (sent.text.equals(original)) sent.text = "";
+                sent.files.removeAll(files);
+                if (sent.mode.equals(originalMode)) sent.mode = "";
+                sent.warning = "";
+                if (draft() == sent) { input.setText(sent.text); renderAttachments(); }
+                JSONObject result = j.optJSONObject("thread");
+                if (selectionVersion == version && owner.equals(currentThreadId) && result != null && owner.isEmpty()) {
+                    curThread = result;
+                    currentThreadId = value(result, "id", owner);
+                    try { stateObj.put("currentThreadId", currentThreadId); } catch (Exception ignored) {}
+                    renderMessages();
+                }
+                updateBusy();
+                refreshThreads();
+            }
+            @Override public void onErr(String msg) {
+                sending = false;
+                updateSendButton();
+                toast("发送失败，已保留草稿。" + msg);
+            }
+        });
+    }
+
+    private void stopTurn() {
+        if (!isBusy() || isReadOnly() || selecting) return;
+        apiPost("/api/stop", selectionBody(), new JsonCb() {
+            @Override public void onOk(JSONObject j) { toast("已请求停止任务"); }
+            @Override public void onErr(String msg) { toast("停止失败：" + msg); }
+        });
+    }
+    private void newThread() {
+        if (isBusy() || sending || selecting) { toast("请等当前任务结束后再新建对话"); return; }
+        if (!online || !ready) { toast("连接电脑后再新建对话"); return; }
+        selecting = true;
+        updateSendButton();
+        closeDrawer();
+        final int version = selectionVersion;
+        apiPost("/api/new", selectionBody(), new JsonCb() {
+            @Override public void onOk(JSONObject j) {
+                selecting = false; updateSendButton();
+                if (version != selectionVersion) return;
+                ++snapshotVersion; ++eventRevision;
+                if (j.optJSONObject("state") != null) applyState(j.optJSONObject("state"));
+                curThread = null;
+                currentThreadId = "";
+                following = true;
+                expandedTraces.clear();
+                renderAll(); scheduleStatusCheck();
+            }
+            @Override public void onErr(String msg) { selecting = false; updateSendButton(); toast(msg); }
+        });
+    }
+    private void switchThread(String id) {
+        if (sending || selecting || id.isEmpty()) return;
+        if (!online || !ready) { toast("连接电脑后再切换对话"); return; }
+        selecting = true;
+        updateSendButton();
+        JSONObject body = new JSONObject();
+        try { body.put("threadId", id); } catch (Exception ignored) {}
+        final int version = selectionVersion;
+        apiPost("/api/switch", body, new JsonCb() {
+            @Override public void onOk(JSONObject j) {
+                selecting = false; updateSendButton();
+                if (version != selectionVersion) return;
+                ++snapshotVersion; ++eventRevision;
+                JSONObject next = j.optJSONObject("thread");
+                if (next == null || !id.equals(value(next, "id", ""))) { toast("未能打开对话"); return; }
+                if (j.optJSONObject("state") != null) applyState(j.optJSONObject("state"));
+                curThread = next;
+                currentThreadId = id;
+                effort = value(next, "effort", effort);
+                model = value(next, "model", model);
+                following = true;
+                expandedTraces.clear();
+                renderAll(); scheduleStatusCheck();
+            }
+            @Override public void onErr(String msg) { selecting = false; updateSendButton(); toast(msg); }
+        });
+    }
+
+    private void scheduleRender() {
+        if (renderPending) return;
+        renderPending = true;
+        ui.postDelayed(() -> { renderPending = false; renderMessages(); updateBusy(); }, 32);
+    }
+
+    // ==================== 消息渲染 ====================
+    private void renderAll() {
+        if (root == null || tvTopTitle == null) return;
+        applyIdentity();
+        updateHeader();
+        updateBusy();
+        renderMessages();
+        if (drawerOpen) renderDrawerList();
+    }
+
+    private void renderMessages() {
+        if (msgBox == null) return;
+        bindDraft();
+        dirtyItems.clear();
+        assistantViews.clear();
+        traceViews.clear();
+        tvEmptyTitle = null; tvEmptySub = null;
+        msgBox.removeAllViews();
+        JSONArray items = curThread != null ? curThread.optJSONArray("items") : null;
+        boolean hasFiles = false;
+        if (curThread != null && curThread.optJSONObject("filesByTurn") != null) {
+            JSONObject fbt = curThread.optJSONObject("filesByTurn");
+            Iterator<String> keys = fbt.keys();
+            while (keys.hasNext()) { JSONArray arr = fbt.optJSONArray(keys.next()); if (arr != null && arr.length() > 0) hasFiles = true; }
+        }
+        boolean empty = curThread == null || ((items == null || items.length() == 0) && !isBusy() && !hasFiles);
+        home = empty && currentThreadId.isEmpty() && !isArchived();
+        updateHome();
+        if (empty) {
+            if (!home) {
+                addEmptyHint(msgBox, "archive", isArchived() ? "此对话已归档" : "暂无消息", "");
+                return;
+            }
+            addEmptyState();
+            return;
+        }
+        msgBox.setGravity(Gravity.TOP);
+        if (items != null) {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it != null) addItemView(it, i == items.length() - 1);
+            }
+        }
+        renderLiveFiles();
+        renderFinalFiles();
+        if (curThread != null) {
+            if (!value(curThread, "error", "").isEmpty()) {
+                TextView e = textView("⚠ " + curThread.optString("error"), 12, cRed, false);
+                e.setPadding(dp(38), dp(4), 0, dp(4));
+                msgBox.addView(e, llp(MATCH, WRAP));
+            }
+            if (!isBusy() && !isReadOnly() && !value(curThread, "notice", "").isEmpty()) {
+                TextView n = textView(curThread.optString("notice"), 12, 0xFFD97706, false);
+                n.setPadding(dp(38), dp(4), 0, dp(4));
+                msgBox.addView(n, llp(MATCH, WRAP));
+            }
+        }
+        if (following) {
+            toBottom();
+        }
+    }
+
+    private void addEmptyState() {
+        ImageView icon = emptyIcon = new ImageView(this);
+        icon.setImageResource(R.mipmap.ic_launcher);
+        msgBox.addView(icon, llp(dp(63), dp(63)));
+        tvEmptyTitle = textView(greeting(), getResources().getDisplayMetrics().widthPixels < sp(300) ? 21 : 29, cTx, true);
+        tvEmptyTitle.setLetterSpacing(-.025f);
+        tvEmptyTitle.setGravity(Gravity.CENTER);
+        tvEmptyTitle.setMaxLines(2);
+        tvEmptyTitle.setEllipsize(TextUtils.TruncateAt.END);
+        msgBox.addView(tvEmptyTitle, llpMargin(MATCH, WRAP, 0, 14, 0, 4));
+        tvEmptySub = single(baseName(cwd), 13.5f, cTx3, false);
+        tvEmptySub.setGravity(Gravity.CENTER);
+        tvEmptySub.setMaxWidth(dp(280));
+        tvEmptySub.setOnClickListener(v -> openProjectsPage());
+        tvEmptySub.setContentDescription("当前工作区，查看项目");
+        tvEmptySub.setVisibility(cwd.isEmpty() || composing ? View.GONE : View.VISIBLE);
+        msgBox.addView(tvEmptySub, llp(WRAP, dp(38)));
+        tvEmptyTitle.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> fitGreeting());
+        msgBox.post(this::fitGreeting);
+        promptRow.removeAllViews();
+        promptRow.addView(suggestion("photo", "生成图片", v -> insertPrompt("帮我生成一张图片，内容是")));
+        if (getResources().getDisplayMetrics().widthPixels >= dp(355) && getResources().getConfiguration().fontScale <= 1.2f)
+            promptRow.addView(suggestion("code", "写代码", v -> insertPrompt("请帮我写一段代码，实现")));
+        promptRow.addView(suggestion("idea", "灵感", v -> openIdeas()));
+    }
+    private View suggestion(String icon, String label, View.OnClickListener click) {
+        LinearLayout chip = stack(false);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(11), dp(7), dp(11), dp(7));
+        chip.setMinimumHeight(dp(42));
+        chip.setBackground(touch(dark ? 0xFF202020 : 0xFFF5F5F5, 22));
+        chip.setLayoutParams(llpMargin(WRAP, WRAP, 4, 4, 4, 4));
+        chip.addView(new Glyph(this, icon, cTx2, 19), llp(dp(23), dp(23)));
+        chip.addView(single(label, 14, cTx2, false), llpMargin(WRAP, WRAP, 5, 0, 0, 0));
+        chip.setOnClickListener(click);
+        return chip;
+    }
+    private void insertPrompt(String text) {
+        if (isReadOnly()) return;
+        closeSheet();
+        input.append((input.length() > 0 ? "\n" : "") + text);
+        focusInput();
+    }
+    private void openIdeas() {
+        LinearLayout sheet = sheetCard("可以试试");
+        String[][] prompts = {{"file", "总结文本", "请概括以下内容，列出重点和待办事项。"},
+                {"idea", "头脑风暴", "请给我三个不同方向的创意，主题是"},
+                {"code", "写代码", "请帮我写一段代码，实现"}, {"photo", "生成图片", "请帮我生成一张图片，画面是"},
+                {"rename", "润色文字", "请保留原意，让下面的表达更自然。"}, {"search", "检查代码", "请检查下面的代码，解释问题并给出修复思路。"}};
+        for (String[] p : prompts) sheet.addView(makeSheetRow(p[0], p[1], p[2], v -> insertPrompt(p[2])));
+        showSheetCard(sheet);
+    }
+
+    private void addItemView(JSONObject it, boolean isLast) {
+        String kind = it.optString("kind");
+        String id = it.optString("id");
+        if ("user".equals(kind)) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.END);
+            TextView bubble = textView(value(it, "text", ""), 16, dark ? 0xFFF2F2F2 : 0xFF171717, false);
+            bubble.setPadding(dp(15), dp(10), dp(15), dp(10));
+            bubble.setBackground(roundBg(cUser, 20, 0));
+            bubble.setMaxWidth((int)(getResources().getDisplayMetrics().widthPixels * .78));
+            bubble.setTextIsSelectable(true);
+            bubble.setOnLongClickListener(v -> { messageActions(it); return true; });
+            row.addView(bubble);
+            msgBox.addView(row, llpMargin(MATCH, WRAP, 0, 4, 0, 12));
+            return;
+        }
+        if ("assistant".equals(kind)) {
+            LinearLayout row = stack(true);
+            TextView body = textView("", 16.5f, cTx, false);
+            body.setLineSpacing(dp(4), 1.08f);
+            String txt = value(it, "text", "");
+            SpannableStringBuilder ssb = markdown(txt);
+            if (txt.isEmpty() && isLast && isBusy()) ssb.append("▍");
+            body.setText(ssb);
+            body.setTextIsSelectable(true);
+            row.addView(body, llp(MATCH, WRAP));
+            assistantViews.put(id, body);
+            if (!isBusy() || !isLast) {
+                LinearLayout buttons = stack(false);
+                buttons.addView(action("copy", "复制回答", v -> copyText(value(it, "text", ""))));
+                Glyph speaker = action("speaker", "朗读回答", v -> readAloud(it, (Glyph)v));
+                if (id.equals(speaking) && speech != null) {
+                    speechButton = speaker;
+                    speaker.setIcon("stop", cTx2, 0); speaker.setContentDescription("停止朗读");
+                }
+                buttons.addView(speaker);
+                if (!isReadOnly()) buttons.addView(action("quote", "引用回答", v -> quoteText(it)));
+                buttons.addView(action("more", "回答操作", v -> messageActions(it)));
+                row.addView(buttons, llp(MATCH, WRAP));
+            }
+            msgBox.addView(row, llpMargin(MATCH, WRAP, 0, 3, 0, 12));
+            return;
+        }
+        if ("image".equals(kind)) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, dp(2), 0, dp(8));
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setBackground(roundBg(cCard, 14, 0));
+            final String url = withToken("/api/media?threadId=" + enc(curThread != null ? curThread.optString("id") : "") + "&itemId=" + enc(id));
+            loadImage(url, iv, 720);
+            String label = it.optString("name", it.optString("path", ""));
+            iv.setOnClickListener(v -> showImageDialog(url, label.isEmpty() ? "图片" : baseName(label)));
+            row.addView(iv, llp(dp(220), dp(165)));
+            msgBox.addView(row, llp(MATCH, WRAP));
+            return;
+        }
+        if ("reasoning".equals(kind) || "command".equals(kind) || "tool".equals(kind) || "filechange".equals(kind) || "websearch".equals(kind) || "subagent".equals(kind) || "plan".equals(kind) || "compaction".equals(kind) || "other".equals(kind)) {
+            final String key = id + "|" + kind;
+            boolean expanded = expandedTraces.contains(key);
+            LinearLayout wrap = new LinearLayout(this);
+            wrap.setOrientation(LinearLayout.VERTICAL);
+            wrap.setPadding(0, dp(2), 0, dp(4));
+            boolean inProg = "inProgress".equals(it.optString("status"));
+            String label = traceLabel(kind, inProg, it);
+            TextView head = textView(label, 14, cTx3, false);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setMinHeight(dp(44));
+            head.setSingleLine(true);
+            head.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            wrap.addView(head, llp(MATCH, WRAP));
+            TextView content = textView(traceContent(it), 12.5f, cTx2, false);
+            content.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            content.setLineSpacing(dp(2), 1f);
+            content.setPadding(dp(8), dp(4), dp(6), dp(4));
+            content.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            content.setMaxLines(expanded ? Integer.MAX_VALUE : 4);
+            content.setEllipsize(expanded ? null : android.text.TextUtils.TruncateAt.END);
+            content.setTag(expanded ? "open" : "closed");
+            content.setOnClickListener(v -> toggleTrace(key, content));
+            head.setOnClickListener(v -> toggleTrace(key, content));
+            wrap.addView(content, llpMargin(MATCH, WRAP, 0, 3, 0, 0));
+            traceViews.put(id, content);
+            msgBox.addView(wrap, llp(MATCH, WRAP));
+            return;
+        }
+        // 其他未知类型简单略过
+    }
+
+    private void copyText(String text) {
+        if (text.isEmpty()) return;
+        ClipboardManager clipboard = (ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        clipboard.setPrimaryClip(ClipData.newPlainText(appName, text));
+        if (Build.VERSION.SDK_INT < 33) toast("已复制");
+    }
+    private void quoteText(JSONObject item) {
+        String text = value(item, "text", "");
+        if (!text.isEmpty()) insertPrompt("> " + text.replace("\n", "\n> ") + "\n\n");
+    }
+    private void messageActions(JSONObject item) {
+        String text = value(item, "text", "");
+        LinearLayout card = sheetCard("消息操作");
+        card.addView(makeSheetRow("copy", "复制文本", "", v -> { closeSheet(); copyText(text); }));
+        if (!isReadOnly()) card.addView(makeSheetRow("quote", "引用到草稿", "", v -> quoteText(item)));
+        card.addView(makeSheetRow("share", "分享文本", "仅分享这条消息的文字", v -> {
+            closeSheet();
+            Intent it = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+            try { startActivity(Intent.createChooser(it, "分享文本")); } catch (Exception e) { toast("无法打开分享菜单"); }
+        }));
+        showSheetCard(card);
+    }
+    private void stopSpeech() {
+        ++speechRequest;
+        if (speech != null) { speech.stop(); speech.shutdown(); speech = null; }
+        if (speechButton != null) {
+            speechButton.setIcon("speaker", cTx, 0);
+            speechButton.setContentDescription("朗读回答"); speechButton.setTooltipText("朗读回答");
+        }
+        speechButton = null; speaking = "";
+    }
+    private void readAloud(JSONObject item, Glyph button) {
+        String id = item.optString("id");
+        boolean cancel = speech != null && id.equals(speaking);
+        stopSpeech();
+        String text = markdown(value(item, "text", "")).toString();
+        if (cancel || text.isEmpty()) return;
+        speaking = id; speechButton = button;
+        button.setIcon("stop", cTx2, 0); button.setContentDescription("停止朗读"); button.setTooltipText("停止朗读");
+        final long request = ++speechRequest;
+        speech = new android.speech.tts.TextToSpeech(this, status -> ui.post(() -> {
+            if (destroyed || request != speechRequest || speech == null) return;
+            if (status != android.speech.tts.TextToSpeech.SUCCESS || speech.setLanguage(Locale.SIMPLIFIED_CHINESE) < 0) {
+                toast("设备缺少中文朗读服务"); stopSpeech(); return;
+            }
+            speech.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                @Override public void onStart(String tag) {}
+                @Override public void onDone(String tag) { if ("last".equals(tag)) finish(false); }
+                @Override public void onError(String tag) { finish(true); }
+                private void finish(boolean error) {
+                    ui.post(() -> { if (request == speechRequest) { stopSpeech(); if (error) toast("无法朗读，请检查系统语音服务"); } });
+                }
+            });
+            int max = Math.min(3000, android.speech.tts.TextToSpeech.getMaxSpeechInputLength());
+            for (int start=0; start<text.length();) {
+                int end = Math.min(text.length(), start + max);
+                if (end < text.length() && Character.isHighSurrogate(text.charAt(end-1))) --end;
+                String tag = end == text.length() ? "last" : Integer.toString(start);
+                if (speech.speak(text.substring(start, end), android.speech.tts.TextToSpeech.QUEUE_ADD, null, tag) == android.speech.tts.TextToSpeech.ERROR) {
+                    stopSpeech(); toast("朗读失败"); break;
+                }
+                start = end;
+            }
+        }));
+    }
+
+    private void toggleTrace(String key, TextView content) {
+        if ("open".equals(content.getTag())) {
+            content.setVisibility(View.GONE);
+            content.setTag("closed"); content.setMaxLines(4); content.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            expandedTraces.remove(key);
+        } else {
+            content.setVisibility(View.VISIBLE);
+            content.setTag("open"); content.setMaxLines(Integer.MAX_VALUE); content.setEllipsize(null);
+            expandedTraces.add(key);
+        }
+    }
+
+    private String traceLabel(String kind, boolean inProg, JSONObject it) {
+        String name;
+        switch (kind) {
+            case "reasoning": name = "思考"; break;
+            case "command": name = "执行命令"; break;
+            case "tool": name = "调用工具" + (it.optString("tool", "").isEmpty() ? "" : "：" + it.optString("tool")); break;
+            case "filechange": name = "文件修改"; break;
+            case "websearch": name = "联网搜索"; break;
+            case "subagent": name = "子代理"; break;
+            case "plan": name = "计划"; break;
+            case "compaction": name = "上下文压缩"; break;
+            default: name = "过程"; break;
+        }
+        return name + (inProg ? " · 进行中…" : "  ›");
+    }
+
+    private String traceContent(JSONObject it) {
+        String kind = it.optString("kind");
+        if ("reasoning".equals(kind)) return it.optString("text", "");
+        if ("command".equals(kind)) {
+            String c = "$ " + it.optString("command", "");
+            String o = it.optString("output", "");
+            if (!o.isEmpty()) c += "\n" + o;
+            return c;
+        }
+        if ("tool".equals(kind)) return (it.optString("server", "") + " " + it.optString("tool", "") + "\n状态：" + it.optString("status", "") + (it.optString("error", "").isEmpty() ? "" : "\n错误：" + it.optString("error", ""))).trim();
+        if ("websearch".equals(kind)) return it.optString("query", "");
+        if ("filechange".equals(kind)) return "文件变更状态：" + it.optString("status", "");
+        if ("subagent".equals(kind)) {
+            String p = it.optString("prompt", "");
+            String status = it.optString("status", "");
+            return ("子代理 " + it.optString("model", "") + " · " + status + (p.isEmpty() ? "" : "\n任务：" + p)).trim();
+        }
+        if ("plan".equals(kind)) return it.optString("text", "");
+        return it.optString("text", "");
+    }
+
+    private void queueDelta(JSONObject item) {
+        dirtyItems.add(item.optString("id"));
+        if (framePending) return;
+        framePending = true;
+        msgBox.postOnAnimation(() -> {
+            framePending = false;
+            if (!destroyed && curThread != null && !renderPending) {
+                for (String id : dirtyItems) {
+                    JSONObject latest = findItem(curThread, id);
+                    if (latest != null) fastUpdate(latest);
+                }
+                if (isBusy()) tvBusyText.setText(currentActivity());
+            }
+            dirtyItems.clear();
+        });
+    }
+
+    private void fastUpdate(JSONObject it) {
+        String id = it.optString("id");
+        String kind = it.optString("kind");
+        if ("assistant".equals(kind)) {
+            TextView v = assistantViews.get(id);
+            if (v != null) {
+                SpannableStringBuilder ssb = markdown(it.optString("text"));
+                if (isBusy()) ssb.append("▍");
+                v.setText(ssb);
+                if (following) toBottom();
+            } else scheduleRender();
+            return;
+        }
+        if ("reasoning".equals(kind) || "command".equals(kind) || "tool".equals(kind)) {
+            TextView v = traceViews.get(id);
+            if (v != null) {
+                v.setText(traceContent(it));
+                if (following) toBottom();
+            }
+            return;
+        }
+        scheduleRender();
+    }
+
+    private SpannableStringBuilder markdown(String src) {
+        SpannableStringBuilder out = new SpannableStringBuilder();
+        if (src == null) return out;
+        src = src.replace("\r\n", "\n");
+        int pos = 0;
+        while (pos < src.length()) {
+            int f = src.indexOf("```", pos);
+            if (f < 0) { appendInline(out, src.substring(pos)); break; }
+            appendInline(out, src.substring(pos, f));
+            int end = src.indexOf("```", f + 3);
+            int nl = src.indexOf('\n', f + 3);
+            int codeStart = (nl >= 0 && (end < 0 || nl < end)) ? nl + 1 : f + 3;
+            if (end < 0) end = src.length();
+            String code = src.substring(codeStart, end);
+            if (out.length() > 0) out.append("\n");
+            int s = out.length();
+            out.append(code.trim());
+            int e = out.length();
+            if (e > s) {
+                out.setSpan(new TypefaceSpan("monospace"), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                out.setSpan(new BackgroundColorSpan(dark ? 0xFF161616 : 0xFFEFEFEF), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                out.setSpan(new ForegroundColorSpan(cTx2), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (end + 3 <= src.length() && end < src.length()) out.append("\n");
+            pos = Math.min(src.length(), end + 3);
+        }
+        return out;
+    }
+
+    private void appendInline(SpannableStringBuilder out, String text) {
+        int i = 0;
+        while (i < text.length()) {
+            int b = text.indexOf("**", i);
+            int c = text.indexOf('`', i);
+            int next = -1; boolean bold = false;
+            if (b >= 0 && (c < 0 || b < c)) { next = b; bold = true; }
+            else if (c >= 0) { next = c; }
+            if (next < 0) { out.append(text.substring(i)); return; }
+            if (next > i) out.append(text.substring(i, next));
+            if (bold) {
+                int close = text.indexOf("**", next + 2);
+                if (close < 0) { out.append(text.substring(next)); return; }
+                int s = out.length();
+                out.append(text.substring(next + 2, close));
+                out.setSpan(new StyleSpan(Typeface.BOLD), s, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                i = close + 2;
+            } else {
+                int close = text.indexOf('`', next + 1);
+                if (close < 0) { out.append(text.substring(next)); return; }
+                int s = out.length();
+                out.append(text.substring(next + 1, close));
+                out.setSpan(new TypefaceSpan("monospace"), s, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                out.setSpan(new BackgroundColorSpan(dark ? 0xFF161616 : 0xFFEFEFEF), s, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                i = close + 1;
+            }
+        }
+    }
+
+    // ==================== 文件卡片与图片 ====================
+    private void renderLiveFiles() {
+        if (curThread == null) return;
+        JSONArray live = curThread.optJSONArray("liveFiles");
+        if (live == null || live.length() == 0) return;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundBg(cCard, 18, cLine));
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        TextView title = textView("过程中生成 · " + live.length() + " 个文件", 12.5f, cTx2, true);
+        card.addView(title, llp(MATCH, WRAP));
+        int max = Math.min(live.length(), 5);
+        for (int i = 0; i < max; i++) {
+            JSONObject f = live.optJSONObject(i);
+            if (f == null) continue;
+            String name = f.optString("name", "文件");
+            String sub = (f.optString("dir", "") + (f.has("size") ? " · " + fmtSize(f.optLong("size")) : "")).trim();
+            card.addView(makeSimpleFileRow(name, sub), llpMargin(MATCH, WRAP, 0, 6, 0, 0));
+        }
+        msgBox.addView(card, llpMargin(MATCH, WRAP, 0, 5, 0, 10));
+    }
+
+    private View makeSimpleFileRow(String name, String sub) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView ext = textView(extOf(name), 9, cTx2, true);
+        ext.setGravity(Gravity.CENTER);
+        ext.setBackground(roundBg(dark ? 0xFF363636 : 0xFFE8E8E8, 9, 0));
+        row.addView(ext, llp(dp(34), dp(34)));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(9), 0, 0, 0);
+        TextView n = textView(name, 12.5f, cTx, false);
+        n.setSingleLine(true); n.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        TextView s = textView(sub, 10.5f, cTx3, false);
+        s.setSingleLine(true); s.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(n); col.addView(s);
+        row.addView(col, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        return row;
+    }
+
+    private String extOf(String name) {
+        int i = name == null ? -1 : name.lastIndexOf('.');
+        if (i < 0 || i == name.length() - 1) return "FILE";
+        String e = name.substring(i + 1);
+        if (e.length() > 4) e = e.substring(0, 4);
+        return e.toUpperCase();
+    }
+
+    private boolean isImageName(String name) {
+        String l = name == null ? "" : name.toLowerCase();
+        return l.endsWith(".png") || l.endsWith(".jpg") || l.endsWith(".jpeg") || l.endsWith(".gif") || l.endsWith(".webp") || l.endsWith(".bmp") || l.endsWith(".svg") || l.endsWith(".ico") || l.endsWith(".avif");
+    }
+
+    private void renderFinalFiles() {
+        if (curThread == null) return;
+        JSONObject fbt = curThread.optJSONObject("filesByTurn");
+        if (fbt == null) return;
+        String tid = curThread.optString("id");
+        Iterator<String> keys = fbt.keys();
+        while (keys.hasNext()) {
+            String turnId = keys.next();
+            JSONArray list = fbt.optJSONArray(turnId);
+            if (list == null || list.length() == 0) continue;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(roundBg(cCard, 18, cLine));
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout head = new LinearLayout(this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            Glyph ic = new Glyph(this, "download", cGreen, 21);
+            ic.setBackground(roundBg(dark ? 0x2210A37F : 0x1A10A37F, 10, 0));
+            head.addView(ic, llp(dp(32), dp(32)));
+            LinearLayout hc = new LinearLayout(this);
+            hc.setOrientation(LinearLayout.VERTICAL);
+            hc.setPadding(dp(9), 0, 0, 0);
+            hc.addView(textView("最终产物 · " + list.length() + " 个文件", 13.5f, cTx, true));
+            hc.addView(textView("确认需要时再手动点下载", 10.5f, cTx3, false));
+            head.addView(hc, new LinearLayout.LayoutParams(0, WRAP, 1f));
+            card.addView(head, llp(MATCH, WRAP));
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject f = list.optJSONObject(i);
+                if (f == null) continue;
+                String name = f.optString("name", f.optString("rel", "文件"));
+                String dir = f.optString("dir", "");
+                long size = f.optLong("size", 0);
+                final int idx = i; final String fname = name; final String fturn = turnId;
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, dp(8), 0, 0);
+                if (isImageName(name)) {
+                    ImageView thumb = new ImageView(this);
+                    thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    thumb.setBackground(roundBg(cCard2, 10, cLine));
+                    final String purl = withToken("/api/preview?threadId=" + enc(tid) + "&turnId=" + enc(fturn) + "&idx=" + idx);
+                    loadImage(purl, thumb, 300);
+                    thumb.setOnClickListener(v -> showImageDialog(purl, fname));
+                    row.addView(thumb, llp(dp(44), dp(44)));
+                } else {
+                    TextView ext = textView(extOf(name), 9, cTx2, true);
+                    ext.setGravity(Gravity.CENTER);
+                    ext.setBackground(roundBg(dark ? 0xFF363636 : 0xFFE8E8E8, 10, 0));
+                    row.addView(ext, llp(dp(44), dp(44)));
+                }
+                LinearLayout col = new LinearLayout(this);
+                col.setOrientation(LinearLayout.VERTICAL);
+                col.setPadding(dp(10), 0, dp(6), 0);
+                TextView nm = textView(name, 13, cTx, false);
+                nm.setSingleLine(true); nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                String sub = (dir.isEmpty() ? "" : dir + " · ") + fmtSize(size) + " · " + ("new".equals(f.optString("change")) ? "新增" : "修改");
+                TextView sb = textView(sub, 10.5f, cTx3, false);
+                sb.setSingleLine(true); sb.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                col.addView(nm); col.addView(sb);
+                row.addView(col, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                String preview = withToken("/api/preview?threadId=" + enc(tid) + "&turnId=" + enc(fturn) + "&idx=" + idx);
+                Runnable download = () -> downloadFinal(tid, fturn, idx, fname);
+                row.setOnClickListener(v -> previewFile(preview, fname, isImageName(fname), isTextFile(fname), download));
+                row.addView(action("download", "下载" + name, v -> download.run()));
+                card.addView(row, llp(MATCH, WRAP));
+            }
+            msgBox.addView(card, llpMargin(MATCH, WRAP, 0, 5, 0, 10));
+        }
+    }
+
+    private String downloadUrl(String tid, String turnId, int idx) {
+        return withToken("/api/download?threadId=" + enc(tid) + "&turnId=" + enc(turnId) + "&idx=" + idx);
+    }
+
+    private void downloadFinal(String tid, String turnId, int idx, String name) {
+        downloadToDevice(downloadUrl(tid, turnId, idx), name);
+    }
+    private void downloadToDevice(String url, String name) {
+        if (Build.VERSION.SDK_INT <= 28 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
+            toast("已申请存储权限，授权后再点一次下载");
+            return;
+        }
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+            String safe = name == null || name.isEmpty() ? "codex-file" : name.replaceAll("[\\\\/:*?\"<>|]", "_");
+            req.setTitle(safe);
+            req.setDescription(appName + " · 手动下载");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safe);
+            dm.enqueue(req);
+            toast("已手动加入下载：" + safe);
+        } catch (Exception e) { toast("无法开始下载，请检查存储空间和系统下载服务"); }
+    }
+
+    private InputStream openPreviewStream(String url) throws java.io.IOException {
+        final HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setConnectTimeout(8000); conn.setReadTimeout(15000);
+        try {
+            if (conn.getResponseCode() != 200) throw new java.io.IOException();
+            return new java.io.FilterInputStream(conn.getInputStream()) {
+                @Override public void close() throws java.io.IOException {
+                    try { super.close(); } finally { conn.disconnect(); }
+                }
+            };
+        } catch (java.io.IOException e) { conn.disconnect(); throw e; }
+    }
+    private void loadImage(final String url, final ImageView iv, final int maxPx) {
+        // Requests are shared within this Activity only. A newly paired computer gets a new cache.
+        final String key = maxPx + ":" + url;
+        Bitmap hit = thumbnails.get(key);
+        if (hit != null) { iv.setTag(null); iv.setImageBitmap(hit); return; }
+        List<java.lang.ref.WeakReference<ImageView>> waiting = waitingImages.get(key);
+        boolean first = waiting == null;
+        if (first) { waiting = new ArrayList<>(); waitingImages.put(key, waiting); }
+        waiting.add(new java.lang.ref.WeakReference<>(iv));
+        iv.setTag(waiting);
+        if (!first) return;
+        images.execute(() -> {
+            Bitmap decoded = null;
+            try (java.io.BufferedInputStream stream = new java.io.BufferedInputStream(openPreviewStream(url), 16384)) {
+                // Header and pixels use a single response. Limit the bytes retained for reset().
+                stream.mark(1024 * 1024);
+                BitmapFactory.Options size = new BitmapFactory.Options();
+                size.inJustDecodeBounds = true;
+                BitmapFactory.decodeStream(stream, null, size);
+                if (size.outWidth < 1 || size.outHeight < 1) throw new java.io.IOException();
+                stream.reset();
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                int edge = Math.max(size.outWidth, size.outHeight);
+                int sample = 1;
+                while (edge / sample > maxPx) sample *= 2;
+                options.inSampleSize = sample;
+                decoded = BitmapFactory.decodeStream(stream, null, options);
+            } catch (OutOfMemoryError e) { thumbnails.evictAll(); }
+            catch (Exception ignored) { /* The placeholder remains actionable. */ }
+            final Bitmap image = decoded;
+            ui.post(() -> {
+                List<java.lang.ref.WeakReference<ImageView>> targets = waitingImages.remove(key);
+                if (destroyed || targets == null) return;
+                if (image != null && maxPx <= 720) thumbnails.put(key, image);
+                for (java.lang.ref.WeakReference<ImageView> ref : targets) {
+                    ImageView target = ref.get();
+                    if (target == null || target.getTag() != targets) continue;
+                    target.setTag(null);
+                    if (image == null) {
+                        target.setImageResource(android.R.drawable.ic_menu_report_image);
+                        target.setContentDescription("图片加载失败");
+                        if (maxPx > 720 && target.isAttachedToWindow()) toast("无法预览此图片，刷新文件列表或下载后查看");
+                    } else target.setImageBitmap(image);
+                }
+            });
+        });
+    }
+
+    private void showImageDialog(final String url, String name) {
+        Dialog d = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        FrameLayout box = new FrameLayout(this);
+        box.setBackgroundColor(0xEE000000);
+        ImageView iv = new ImageView(this);
+        iv.setAdjustViewBounds(true);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setContentDescription(name);
+        loadImage(url, iv, 1600);
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(MATCH, MATCH);
+        ilp.setMargins(dp(8), dp(54), dp(8), dp(20));
+        box.addView(iv, ilp);
+        TextView title = textView(name, 13, 0xFFEEEEEE, false);
+        title.setSingleLine(true); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(MATCH, dp(52));
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setPadding(dp(16), 0, dp(56), 0);
+        box.addView(title, tlp);
+        Glyph x = new Glyph(this, "close", Color.WHITE, 23);
+        x.setContentDescription("关闭图片");
+        x.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        x.setBackground(circleBg(0xFF252525, 0));
+        FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(dp(48), dp(48));
+        xlp.gravity = Gravity.TOP | Gravity.END;
+        xlp.setMargins(0, dp(4), dp(8), 0);
+        x.setOnClickListener(v -> d.dismiss());
+        box.addView(x, xlp);
+        d.setContentView(box, new ViewGroup.LayoutParams(MATCH, MATCH));
+        d.show();
+    }
+
+    // ==================== 底部弹层 ====================
+    private LinearLayout sheetCard(String title) {
+        LinearLayout body = stack(true);
+        body.setTag(title);
+        body.setPadding(dp(18), 0, dp(18), dp(22));
+        return body;
+    }
+    private void showSheetCard(LinearLayout body) {
+        closeSheet();
+        final Dialog dialog = new Dialog(this, dark ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout panel = stack(true);
+        panel.setBackground(topRoundBg(cCard, 30));
+        panel.setPadding(0, dp(9), 0, 0);
+        View grab = new View(this);
+        grab.setBackground(roundBg(dark ? 0xFF656565 : 0xFFD1D1D1, 3, 0));
+        LinearLayout.LayoutParams grabLayout = llp(dp(36), dp(4));
+        grabLayout.gravity = Gravity.CENTER_HORIZONTAL;
+        panel.addView(grab, grabLayout);
+        LinearLayout head = stack(false);
+        head.setPadding(dp(20), dp(4), dp(8), dp(5));
+        TextView label = single(String.valueOf(body.getTag()), 19, cTx, true);
+        if (Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
+        head.addView(label, grow());
+        head.addView(action("close", "关闭", v -> closeSheet()));
+        head.setOnTouchListener(new View.OnTouchListener() {
+            float down;
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN: down = event.getRawY(); break;
+                    case MotionEvent.ACTION_MOVE: panel.setTranslationY(Math.max(0, event.getRawY() - down)); break;
+                    case MotionEvent.ACTION_UP:
+                        if (panel.getTranslationY() > dp(68)) { closeSheet(); return true; }
+                        v.performClick();
+                        panel.animate().translationY(0).setDuration(130).start(); break;
+                    case MotionEvent.ACTION_CANCEL: panel.animate().translationY(0).setDuration(130).start(); break;
+                }
+                return true;
+            }
+        });
+        panel.addView(head, llp(MATCH, WRAP));
+        int screen = getResources().getDisplayMetrics().heightPixels;
+        MaxScrollView sv = new MaxScrollView(this, Math.max(dp(128), (int)(screen * .87f) - dp(80)));
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(body, new ScrollView.LayoutParams(MATCH, WRAP));
+        panel.addView(sv, llp(MATCH, WRAP));
+        // A full-sized, transparent window keeps ownership of the bar colors even over a short sheet.
+        FrameLayout backdrop = new FrameLayout(this);
+        backdrop.setBackgroundColor(dark ? 0x8F000000 : 0x42000000);
+        backdrop.setOnClickListener(v -> dialog.dismiss());
+        panel.setClickable(true);
+        panel.setFocusableInTouchMode(true);
+        backdrop.addView(panel, flp(Math.min(dp(640), getResources().getDisplayMetrics().widthPixels), WRAP,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        dialog.setContentView(backdrop);
+        panel.requestFocus();
+        Window w = dialog.getWindow();
+        w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+        w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        dialog.setCanceledOnTouchOutside(true);
+        dialog.setOnDismissListener(d -> {
+            if (sheetDlg == dialog) { sheetDlg = null; browseMore = false; }
+            if (!destroyed && sheetDlg == null) applySystemBars();
+        });
+        sheetDlg = dialog;
+        dialog.show();
+        w.setLayout(MATCH, MATCH);
+        SystemBars.apply(w, dark, dark ? 0xFF080808 : 0xFFBDBDBD, cCard);
+    }
+    private void closeSheet() {
+        if (sheetDlg != null) { sheetDlg.dismiss(); sheetDlg = null; }
+        browseMore = false;
+    }
+    private static class MaxScrollView extends ScrollView {
+        final int maxH;
+        MaxScrollView(Context c, int maxH) { super(c); this.maxH = maxH; }
+        @Override protected void onMeasure(int wSpec, int hSpec) {
+            int limit = MeasureSpec.getMode(hSpec) == MeasureSpec.UNSPECIFIED ? maxH : Math.min(maxH, MeasureSpec.getSize(hSpec));
+            super.onMeasure(wSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST));
+        }
+    }
+
+    private void addSectionLabel(LinearLayout parent, String text) {
+        TextView tv = textView(text, 13, cTx3, true);
+        tv.setPadding(dp(2), dp(15), dp(2), dp(8));
+        parent.addView(tv, llp(MATCH, WRAP));
+    }
+
+    private void addHint(LinearLayout parent, String text) {
+        TextView tv = textView(text, 12.5f, cTx3, false);
+        tv.setLineSpacing(dp(2), 1f);
+        tv.setPadding(dp(2), dp(7), dp(2), dp(12));
+        parent.addView(tv, llp(MATCH, WRAP));
+    }
+
+    private TextView makePrimary(String label) {
+        TextView b = textView(label, 15.5f, cBg, true);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(touch(cTx, 26));
+        b.setMinimumHeight(dp(52));
+        b.setPadding(0, dp(12), 0, dp(12));
+        return b;
+    }
+
+    private EditText makeInput(String hint, String value) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(cTx3);
+        e.setText(value);
+        e.setTextColor(cTx);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        e.setSingleLine(true);
+        e.setBackground(roundBg(cCard2, 16, 0));
+        e.setMinHeight(dp(48));
+        e.setPadding(dp(12), dp(11), dp(12), dp(11));
+        return e;
+    }
+
+    // ==================== 思考强度 / 模型选择 ====================
+    private String[] effortsFor(String mid) {
+        for (int i = 0; i < modelsArr.length(); i++) {
+            JSONObject m = modelsArr.optJSONObject(i);
+            if (m != null && mid.equals(m.optString("id"))) {
+                JSONArray a = m.optJSONArray("efforts");
+                if (a != null && a.length() > 0) {
+                    String[] arr = new String[a.length()];
+                    for (int j = 0; j < a.length(); j++) arr[j] = a.optString(j);
+                    return arr;
+                }
+            }
+        }
+        return EFFORT_KEYS;
+    }
+
+    private int editVersion;
+    private void openModelSheet(boolean quickEffortOnly) {
+        if (isReadOnly()) { toast(isArchived() ? "归档对话仅可查看" : "电脑端正在处理，暂时只能查看"); return; }
+        editTarget = currentThreadId;
+        editVersion = selectionVersion;
+        editModel = model.isEmpty() ? value(modelsArr.optJSONObject(0), "id", "") : model;
+        if (editModel.isEmpty()) { toast("正在等待电脑提供可用模型"); return; }
+        editEffort = effort;
+        renderEffortSheet(quickEffortOnly);
+    }
+    private void renderEffortSheet(final boolean quickEffortOnly) {
+        editEfforts = effortsFor(editModel);
+        int index = java.util.Arrays.asList(editEfforts).indexOf(editEffort);
+        if (index < 0) {
+            String fallback = "medium";
+            for (int i = 0; i < modelsArr.length(); i++) {
+                JSONObject m = modelsArr.optJSONObject(i);
+                if (editModel.equals(value(m, "id", ""))) fallback = value(m, "defaultEffort", fallback);
+            }
+            index = Math.max(0, java.util.Arrays.asList(editEfforts).indexOf(fallback));
+            editEffort = editEfforts[index];
+        }
+        LinearLayout card = sheetCard(quickEffortOnly ? "思考强度" : "模型与思考强度");
+        if (!quickEffortOnly) {
+            for (int i = 0; i < modelsArr.length(); i++) {
+                JSONObject m = modelsArr.optJSONObject(i);
+                String id = value(m, "id", "");
+                if (id.isEmpty()) continue;
+                boolean selected = id.equals(editModel);
+                LinearLayout row = stack(false);
+                row.setMinimumHeight(dp(56));
+                row.setBackground(touch(selected ? cCard2 : 0, 16));
+                row.setSelected(selected);
+                row.setPadding(dp(14), dp(8), dp(14), dp(8));
+                row.addView(single(value(m, "displayName", id), 16, cTx, selected), grow());
+                if (selected) row.addView(new Glyph(this, "check", cTx, 23), llp(dp(26), dp(26)));
+                row.setOnClickListener(v -> { if (!selected) { editModel = id; renderEffortSheet(false); } });
+                card.addView(row, llpMargin(MATCH, WRAP, 0, 0, 0, 3));
+            }
+        }
+        addSectionLabel(card, editTarget.isEmpty() ? "新对话的默认设置" : "当前对话");
+        editEffortName = textView("", 18, cTx, true);
+        editEffortName.setGravity(Gravity.CENTER);
+        card.addView(editEffortName, llpMargin(MATCH, WRAP, 0, 10, 0, 8));
+        LinearLayout row = stack(false);
+        editMinus = action("minus", "降低思考强度", v -> editSeek.setProgress(editSeek.getProgress() - 1));
+        row.addView(editMinus);
+        editSeek = new SeekBar(this);
+        editSeek.setMax(editEfforts.length - 1);
+        editSeek.setEnabled(editEfforts.length > 1);
+        editSeek.setProgress(index);
+        editSeek.setProgressTintList(ColorStateList.valueOf(cTx));
+        editSeek.setThumbTintList(ColorStateList.valueOf(cTx));
+        editSeek.setProgressBackgroundTintList(ColorStateList.valueOf(cLine2));
+        row.addView(editSeek, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        editPlus = action("add", "提高思考强度", v -> editSeek.setProgress(editSeek.getProgress() + 1));
+        row.addView(editPlus);
+        card.addView(row, llp(MATCH, WRAP));
+        editEffortHint = textView("", 14, cTx2, false);
+        editEffortHint.setGravity(Gravity.CENTER);
+        card.addView(editEffortHint, llpMargin(MATCH, WRAP, 0, 6, 0, 18));
+        syncEditEffortUi();
+        editSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                editEffort = editEfforts[progress]; syncEditEffortUi();
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        addHint(card, "保存后同步到电脑，从下一条消息生效。");
+        TextView save = makePrimary("同步并完成");
+        save.setOnClickListener(this::saveModelSettings);
+        card.addView(save, llp(MATCH, WRAP));
+        showSheetCard(card);
+    }
+    private void syncEditEffortUi() {
+        int i = editSeek.getProgress();
+        editEffortName.setText(modelShort(editModel) + " · " + effortLabel(editEffort));
+        editEffortHint.setText(EFFORT_HINT.getOrDefault(editEffort, "由所选模型提供"));
+        editSeek.setContentDescription("思考强度 " + effortLabel(editEffort) + "，第 " + (i+1) + " 档，共 " + editEfforts.length + " 档");
+        editMinus.setEnabled(i > 0); editMinus.setAlpha(i > 0 ? 1f : .32f);
+        editPlus.setEnabled(i < editSeek.getMax()); editPlus.setAlpha(i < editSeek.getMax() ? 1f : .32f);
+    }
+    private void saveModelSettings(View button) {
+        if (editVersion != selectionVersion || !currentThreadId.equals(editTarget) || isReadOnly() || selecting) {
+            closeSheet(); toast("对话已变化，请重新选择"); return;
+        }
+        if (!online || !ready) { toast("等待电脑连接后再同步"); return; }
+        final int version = editVersion, revision = modelRevision;
+        final String target = editTarget, chosenModel = editModel, chosenEffort = editEffort;
+        final Dialog dialog = sheetDlg;
+        JSONObject body = selectionBody();
+        try { body.put("model", chosenModel); body.put("effort", chosenEffort); } catch (Exception ignored) {}
+        button.setEnabled(false);
+        apiPost("/api/settings", body, new JsonCb() {
+            @Override public void onOk(JSONObject j) {
+                if (dialog == sheetDlg) closeSheet();
+                if (version != selectionVersion || !currentThreadId.equals(target) || !target.equals(value(j, "threadId", target))) return;
+                if (revision != modelRevision) return;
+                model = value(j, "model", chosenModel);
+                effort = value(j, "effort", chosenEffort);
+                try { stateObj.put("model", model); stateObj.put("effort", effort); } catch (Exception ignored) {}
+                updateHeader();
+                toast("已同步到电脑 · " + modelShort() + " · " + effortLabel(effort));
+            }
+            @Override public void onErr(String msg) { button.setEnabled(true); toast("同步失败：" + msg); }
+        });
+    }
+
+    // ==================== 设置 / 更多 / 加号 ====================
+    private void openSettingsSheet() {
+        final LinearLayout card = sheetCard("设置");
+        addSectionLabel(card, "外观");
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setBackground(roundBg(cCard2, 14, 0));
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
+        String[][] themes = {{"system", "跟随系统"}, {"light", "浅色"}, {"dark", "深色"}};
+        for (String[] t : themes) {
+            boolean on = themeMode.equals(t[0]);
+            TextView opt = textView(t[1], 12.5f, on ? (dark ? 0xFF171717 : 0xFFFFFFFF) : cTx2, on);
+            opt.setGravity(Gravity.CENTER);
+            opt.setMinimumHeight(dp(46));
+            opt.setPadding(0, dp(8), 0, dp(8));
+            opt.setBackground(roundBg(on ? cTx : 0x00000000, 11, 0));
+            final String mode = t[0];
+            opt.setOnClickListener(v -> {
+                themeMode = mode;
+                prefs.edit().putString("theme", mode).apply();
+                if (on) return;
+                closeSheet();
+                rebuildThemedUi();
+                openSettingsSheet();
+                toast("外观已切换：" + ("light".equals(mode) ? "浅色" : "dark".equals(mode) ? "深色" : "跟随系统"));
+            });
+            seg.addView(opt, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        }
+        card.addView(seg, llp(MATCH, WRAP));
+
+        addSectionLabel(card, "个性化");
+        card.addView(makeSheetRow("rename", "称呼与应用名称", userName + " · " + appName, v -> editPreferences(false)));
+        card.addView(makeSheetRow("folder", "工作区", cwd.isEmpty() ? "选择电脑上的目录" : cwd, v -> editPreferences(true)));
+        addSectionLabel(card, "常用功能");
+        card.addView(makeSheetRow("spark", "模型与思考强度", modelShort() + " · " + effortLabel(effort), v -> { closeSheet(); openModelSheet(false); }));
+        card.addView(makeSheetRow("plugin", "探索插件与技能", "查看本机 Codex 插件、技能和 MCP", v -> { closeSheet(); openPluginsPage(); }));
+        card.addView(makeSheetRow("library", "资料库", "查看历史产物和工作区文件", v -> { closeSheet(); openLibraryPage(); }));
+        addSectionLabel(card, "连接");
+        TextView conn = textView((online && ready ? "● 已连接 · " : "● 等待连接 · ") + baseUrl, 12, online && ready ? cGreen : cTx3, false);
+        conn.setPadding(dp(4), dp(2), dp(4), dp(10));
+        card.addView(conn, llp(MATCH, WRAP));
+        if (!online && !connectionIssue.isEmpty()) addHint(card, connectionIssue);
+        if (!online || !ready) card.addView(makeSheetRow("refresh", "重新连接", "重新读取电脑状态", v -> { closeSheet(); loadState(); }));
+        card.addView(makeSheetRow("link", "粘贴配对链接", "也可以从图片识别二维码", v -> openPairing(null)));
+        card.addView(makeSheetRow("scan", "重新扫码连接", "扫描电脑上配对页的二维码", v -> { closeSheet(); startScan(); }));
+        TextView ver = textView(appName + " " + versionName() + " · 原生 Android", 11, cTx3, false);
+        ver.setGravity(Gravity.CENTER);
+        ver.setPadding(0, dp(14), 0, 0);
+        card.addView(ver, llp(MATCH, WRAP));
+        showSheetCard(card);
+    }
+
+    private void editPreferences(boolean workspace) {
+        LinearLayout card = sheetCard(workspace ? "更改工作区" : "称呼与应用名称");
+        String before = cwd;
+        EditText first = makeInput(workspace ? "例如 D:/项目" : "输入你的称呼", workspace ? cwd : userName);
+        EditText second = workspace ? null : makeInput("Codex 远程", appName);
+        addSectionLabel(card, workspace ? "电脑上的文件夹路径" : "你的称呼");
+        card.addView(first, llp(MATCH, WRAP));
+        if (second != null) {
+            addSectionLabel(card, "应用显示名称");
+            card.addView(second, llp(MATCH, WRAP));
+        }
+        addHint(card, workspace ? "新对话会在这个文件夹中工作，已有对话保留原来的项目。" : "名称会同步到电脑和其他已连接的设备。留空可恢复默认名称。");
+        TextView save = makePrimary("保存");
+        card.addView(save, llp(MATCH, WRAP));
+        showSheetCard(card);
+        final Dialog target = sheetDlg;
+        save.setOnClickListener(v -> {
+            String entry = first.getText().toString().trim();
+            if (workspace && entry.isEmpty()) { first.setError("请输入完整路径"); return; }
+            if (workspace && !before.equals(cwd)) { toast("工作区已变化，请重新打开设置"); closeSheet(); return; }
+            JSONObject body = new JSONObject();
+            try {
+                if (workspace) body.put("cwd", entry);
+                else { body.put("userName", entry); body.put("appName", second.getText().toString().trim()); }
+            } catch (Exception ignored) { return; }
+            if (!online) { toast("电脑已断开，连接后再保存"); return; }
+            v.setEnabled(false);
+            save.setText("正在保存…");
+            apiPost("/api/settings", body, new JsonCb() {
+                @Override public void onOk(JSONObject result) {
+                    if (workspace) setWorkspace(value(result, "cwd", entry));
+                    else {
+                        userName = value(result, "userName", userName);
+                        appName = value(result, "appName", appName);
+                        try { stateObj.put("userName", userName); stateObj.put("appName", appName); } catch (Exception ignored) {}
+                    }
+                    applyIdentity(); updateHeader();
+                    if (target == sheetDlg) { closeSheet(); openSettingsSheet(); }
+                    toast("已保存");
+                }
+                @Override public void onErr(String msg) {
+                    save.setText("保存"); save.setEnabled(true); toast("保存失败，" + msg);
+                }
+            });
+        });
+    }
+    private void setWorkspace(String path) {
+        cwd = path;
+        try { stateObj.put("cwd", cwd); } catch (Exception ignored) {}
+        updateHeader();
+    }
+
+    private LinearLayout makeSheetRow(String icon, String title, String sub, View.OnClickListener click) {
+        LinearLayout row = stack(false);
+        row.setMinimumHeight(dp(56));
+        row.setPadding(dp(6), dp(10), dp(6), dp(10));
+        row.setBackground(touch(0, 16));
+        row.setOnClickListener(click);
+        row.addView(new Glyph(this, icon, cTx, 23), llp(dp(30), dp(32)));
+        LinearLayout col = stack(true);
+        col.setPadding(dp(12), 0, dp(8), 0);
+        col.addView(single(title, 15.5f, cTx, false));
+        if (sub != null && !sub.isEmpty()) {
+            TextView info = textView(sub, 12.5f, cTx3, false);
+            info.setMaxLines(2); info.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(info, llpMargin(MATCH, WRAP, 0, 3, 0, 0));
+        }
+        row.addView(col, grow());
+        row.addView(new Glyph(this, "right", cTx3, 16), llp(dp(18), dp(20)));
+        return row;
+    }
+    private void openMoreSheet() {
+        LinearLayout card = sheetCard("对话选项");
+        if (!currentThreadId.isEmpty()) {
+            String id = currentThreadId;
+            if (!isReadOnly()) card.addView(makeSheetRow("rename", "重命名", "", v -> renameDialog(id, value(curThread, "title", "新对话"))));
+            boolean archive = !isArchived();
+            if (archive && (isBusy() || isReadOnly() || sending)) addHint(card, "任务运行期间无法归档");
+            else card.addView(makeSheetRow(archive ? "archive" : "restore", archive ? "归档当前对话" : "取消归档", "同步到电脑", v -> {
+                closeSheet(); if (id.equals(currentThreadId)) archiveThread(id, archive);
+            }));
+        }
+        card.addView(makeSheetRow("compose", "新建对话", "", v -> { closeSheet(); newThread(); }));
+        card.addView(makeSheetRow("link", "粘贴配对链接", "更换电脑或远程地址", v -> openPairing(null)));
+        card.addView(makeSheetRow("refresh", "刷新连接", "重新读取电脑状态", v -> { closeSheet(); online = false; updateBusy(); loadState(); }));
+        card.addView(makeSheetRow("settings", "设置", "外观、名称、工作区与连接", v -> openSettingsSheet()));
+        showSheetCard(card);
+    }
+    private void openPlusSheet() {
+        if (isReadOnly()) return;
+        LinearLayout card = sheetCard("添加文件与工具");
+        LinearLayout tiles = stack(false);
+        String[][] items = {{"camera", "拍照"}, {"photo", "照片"}, {"file", "文件"}};
+        for (String[] item : items) {
+            LinearLayout tile = stack(true);
+            tile.setGravity(Gravity.CENTER);
+            tile.setBackground(touch(cCard2, 20));
+            tile.addView(new Glyph(this, item[0], cTx, 26), llp(dp(34), dp(30)));
+            tile.addView(single(item[1], 14, cTx, false), llpMargin(WRAP, WRAP, 0, 6, 0, 0));
+            tile.setOnClickListener(v -> {
+                closeSheet();
+                if ("camera".equals(item[0])) capturePhoto();
+                else pickFile("photo".equals(item[0]));
+            });
+            LinearLayout.LayoutParams lp = llpMargin(0, dp(92), 4, 0, 4, 6); lp.weight = 1;
+            tiles.addView(tile, lp);
+        }
+        card.addView(tiles, llp(MATCH, WRAP));
+        addHint(card, "选中后上传到电脑，每个文件最多 11 MB。移除附件只会从草稿中取消引用。");
+        card.addView(makeSheetRow("globe", draft().mode.isEmpty() ? "联网搜索" : "取消联网搜索", "请求 Codex 查找并引用资料，取决于电脑的联网权限", v -> {
+            draft().mode = draft().mode.isEmpty() ? "联网搜索" : "";
+            closeSheet(); renderAttachments(); focusInput();
+        }));
+        card.addView(makeSheetRow("spark", "思考强度", modelShort() + " · " + effortLabel(effort), v -> openModelSheet(true)));
+        card.addView(makeSheetRow("idea", "灵感与快捷指令", "", v -> openIdeas()));
+        card.addView(makeSheetRow("plugin", "插件、技能和 MCP", "", v -> { closeSheet(); openPluginsPage(); }));
+        card.addView(makeSheetRow("library", "资料库", "", v -> { closeSheet(); openLibraryPage(); }));
+        card.addView(makeSheetRow("folder", "项目", baseName(cwd), v -> { closeSheet(); openProjectsPage(); }));
+        showSheetCard(card);
+    }
+
+    // ==================== 语音与文件上传 ====================
+    private void startVoice() {
+        if (isReadOnly()) return;
+        pickerTarget = draftOwner;
+        try {
+            Intent it = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            it.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            it.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+            it.putExtra(RecognizerIntent.EXTRA_PROMPT, "说完后可以编辑，不会自动发送");
+            startActivityForResult(it, REQ_VOICE);
+        } catch (Exception e) { toast("当前设备没有系统语音识别服务，可用键盘上的语音输入"); focusInput(); }
+    }
+    private void pickFile(boolean photos) {
+        if (isReadOnly()) return;
+        pickerTarget = draftOwner;
+        Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        it.addCategory(Intent.CATEGORY_OPENABLE);
+        it.setType(photos ? "image/*" : "*/*");
+        it.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try { startActivityForResult(it, REQ_FILE); } catch (Exception e) { toast("未找到系统文件选择器"); }
+    }
+    private void capturePhoto() {
+        if (isReadOnly()) return;
+        pickerTarget = draftOwner;
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQ_CAMERA_PERMISSION);
+            return;
+        }
+        try {
+            capture = CaptureProvider.create(this);
+            Intent camera = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            camera.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, capture);
+            camera.setClipData(ClipData.newRawUri("photo", capture));
+            camera.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(camera, REQ_CAMERA);
+        } catch (Exception e) { discardCapture(); toast("无法打开相机，可以从照片中选择"); }
+    }
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == REQ_CAMERA_PERMISSION && pickerTarget.equals(draftOwner)) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) capturePhoto();
+            else toast("未授权相机，可以从照片中选择");
+        }
+    }
+    private void discardCapture() {
+        if (capture != null) deletePhoto(capture);
+        capture = null;
+    }
+    private void deletePhoto(Uri photo) {
+        if (!(getPackageName() + ".captures").equals(photo.getAuthority())) return;
+        try { revokeUriPermission(photo, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); }
+        catch (Exception ignored) {}
+        try { getContentResolver().delete(photo, null, null); } catch (Exception ignored) {}
+    }
+    private void uploadPickedFile(final Uri uri) {
+        final Draft owner = draft();
+        final String folder = cwd;
+        final boolean photo = uri.equals(capture);
+        if (!"content".equals(uri.getScheme()) || isReadOnly() || !online || selecting) {
+            if (photo) discardCapture();
+            toast("无法添加文件，请检查文件和连接"); return;
+        }
+        if (photo) {
+            capture = null;
+            try { revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); }
+            catch (Exception ignored) {}
+        }
+        if (owner.pending == 0) owner.warning = "";
+        owner.pending++;
+        renderAttachments();
+        uploads.execute(() -> {
+            try {
+                String name = "file";
+                try (android.database.Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (c != null && c.moveToFirst() && !c.isNull(0)) name = c.getString(0);
+                } catch (Exception ignored) { /* A stream may still be available without a display name. */ }
+                if (name.length() > 180) name = name.substring(name.length() - 180);
+                byte[] body;
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    body = FileContent.upload(is, JSONObject.quote(name));
+                }
+                if (destroyed) return;
+                if (!folder.equals(cwd)) throw new FileContent.InvalidFile("工作区已变化，未上传文件");
+                request("POST", "/api/upload", body, new JsonCb() {
+                    @Override public void onOk(JSONObject j) {
+                        String path = value(j, "path", value(j, "rel", ""));
+                        if (path.isEmpty() || !folder.equals(cwd)) { uploadError(owner, "文件路径已变化，请重新选择"); return; }
+                        owner.files.add(path);
+                        finishUpload(owner);
+                    }
+                    @Override public void onErr(String msg) { uploadError(owner, "上传失败，请重新选择"); }
+                });
+            } catch (Exception e) {
+                String reason = e instanceof FileContent.InvalidFile ? e.getMessage() : "无法读取文件，请重新选择";
+                ui.post(() -> { if (!destroyed) uploadError(owner, reason); });
+            } finally {
+                if (photo) deletePhoto(uri);
+            }
+        });
+    }
+    private void uploadError(Draft owner, String reason) {
+        owner.warning = reason;
+        if (owner == draft()) toast(reason);
+        finishUpload(owner);
+    }
+    private void finishUpload(Draft owner) {
+        owner.pending = Math.max(0, owner.pending - 1);
+        if (owner == draft()) renderAttachments();
+    }
+
+    // ==================== 全屏页面：插件 / 资料库 / 项目 ====================
+    private LinearLayout pageFilters;
+    private ScrollView pageScroll;
+    private void showPage(String title, String loadingText) {
+        closeDrawer(); hideKeyboard(); closeSheet();
+        pageOpen = true;
+        pageVersion++;
+        mainCol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        pageBox.removeAllViews();
+        pageBox.setVisibility(View.VISIBLE);
+        pageBox.setFocusableInTouchMode(true);
+        pageBox.requestFocus();
+        LinearLayout header = stack(false);
+        header.setPadding(dp(6), dp(6), dp(6), dp(4));
+        header.addView(action("back", "返回", v -> closePage()));
+        tvPageTitle = single(title, 18, cTx, true);
+        tvPageTitle.setGravity(Gravity.CENTER);
+        header.addView(tvPageTitle, grow());
+        header.addView(new Space(this), llp(dp(48), 1));
+        pageBox.addView(header, llp(MATCH, WRAP));
+        pageFilters = stack(true);
+        pageFilters.setPadding(dp(14), 0, dp(14), 0);
+        pageBox.addView(pageFilters, llp(MATCH, WRAP));
+        pageScroll = new ScrollView(this);
+        pageScroll.setFillViewport(true);
+        LinearLayout body = stack(true);
+        body.setPadding(dp(16), dp(10), dp(16), dp(26));
+        if (loadingText != null) {
+            ProgressBar spinner = new ProgressBar(this);
+            spinner.setIndeterminateTintList(ColorStateList.valueOf(cTx));
+            LinearLayout load = stack(true);
+            load.setGravity(Gravity.CENTER);
+            load.setPadding(0, dp(60), 0, dp(40));
+            load.addView(spinner, llp(dp(28), dp(28)));
+            load.addView(textView(loadingText, 14, cTx3, false), llpMargin(WRAP, WRAP, 0, 14, 0, 0));
+            body.addView(load, llp(MATCH, WRAP));
+        }
+        pageScroll.addView(body, new ScrollView.LayoutParams(MATCH, WRAP));
+        pageBox.addView(pageScroll, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+        pageBox.setTag(body);
+    }
+    private LinearLayout currentPageBody() { return pageOpen && pageBox != null && pageBox.getTag() instanceof LinearLayout ? (LinearLayout)pageBox.getTag() : null; }
+    private void closePage() {
+        hideKeyboard();
+        pageOpen = false; pageVersion++;
+        if (pageBox != null) { pageBox.setVisibility(View.GONE); pageBox.removeAllViews(); pageBox.setTag(null); }
+        mainCol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        root.requestFocus();
+    }
+    private LinearLayout makeListCard() {
+        LinearLayout card = stack(true);
+        card.setBackground(touch(dark ? cCard : cCard2, 18));
+        card.setPadding(dp(15), dp(14), dp(15), dp(14));
+        return card;
+    }
+    private void addPageSection(LinearLayout parent, String text) {
+        TextView tv = textView(text, 13, cTx3, true);
+        tv.setPadding(dp(3), dp(12), dp(3), dp(10));
+        parent.addView(tv, llp(MATCH, WRAP));
+    }
+    private void addSmall(LinearLayout parent, String text) {
+        if (text == null || text.isEmpty() || "null".equals(text)) return;
+        TextView tv = textView(text, 13, cTx3, false);
+        tv.setPadding(0, dp(4), 0, 0);
+        parent.addView(tv, llp(MATCH, WRAP));
+    }
+    private void openPluginsPage() { openPluginsPage(0); }
+    private void openPluginsPage(int category) { new Catalog(false, category).open(false); }
+    private void openLibraryPage() { openLibraryPage(0); }
+    private void openLibraryPage(int category) { new Catalog(true, category).open(false); }
+
+    /** A callback is bound to one page instance, including retries and filter changes. */
+    private final class Catalog implements JsonCb {
+        final boolean files;
+        final String[] categories;
+        int category, tag;
+        LinearLayout filters, list;
+        EditText query;
+        JSONObject data;
+        Catalog(boolean files, int category) {
+            this.files = files; this.category = category;
+            categories = files ? new String[]{"全部", "图片", "文档", "产物"} : new String[]{"插件", "技能", "MCP"};
+        }
+        void open(boolean reload) {
+            showPage(files ? "资料库" : "插件与技能", files ? "正在整理文件…" : "正在读取电脑上的工具…");
+            tag = pageVersion; list = currentPageBody();
+            LinearLayout head = (LinearLayout) pageBox.getChildAt(0);
+            head.removeViewAt(head.getChildCount()-1);
+            head.addView(action("refresh", "刷新列表", v -> new Catalog(files, category).open(true)));
+            query = searchBox(pageFilters, files ? "搜索文件名或路径" : "搜索工具或说明", this::render);
+            filters = stack(false);
+            pageFilters.addView(filters, llpMargin(MATCH, WRAP, 2, 2, 2, 6));
+            updateTabs();
+            apiGet((files ? "/api/library" : "/api/plugins") + (reload ? "?refresh=1" : ""), this);
+        }
+        void updateTabs() {
+            tabs(filters, categories, category, index -> {
+                category = index; updateTabs(); render();
+            });
+        }
+        @Override public void onOk(JSONObject j) {
+            if (pageVersion != tag) return;
+            data = j; render();
+        }
+        @Override public void onErr(String msg) {
+            if (pageVersion != tag) return;
+            list.removeAllViews();
+            addEmptyHint(list, "refresh", "暂时无法加载", msg);
+            TextView retry = makePrimary("重试");
+            retry.setOnClickListener(v -> new Catalog(files, category).open(true));
+            list.addView(retry, llp(MATCH, WRAP));
+        }
+        void render() {
+            if (tag != pageVersion || data == null) return;
+            list.removeAllViews();
+            pageScroll.scrollTo(0, 0);
+            String keyword = query.getText().toString().trim().toLowerCase(Locale.ROOT);
+            String key = files ? "items" : new String[]{"plugins", "skills", "mcp"}[category];
+            JSONArray items = data.optJSONArray(key);
+            List<JSONObject> result = new ArrayList<>();
+            for (int i=0; items != null && i<items.length(); ++i) {
+                JSONObject item = items.optJSONObject(i); if (item == null) continue;
+                if (files) {
+                    String name = value(item, "name", "");
+                    if (category == 1 && !item.optBoolean("isImage", isImageName(name))) continue;
+                    if (category == 2 && !item.optBoolean("isText") && !isTextFile(name) && !name.toLowerCase(Locale.ROOT).matches(".*\\.(pdf|docx?|xlsx?|pptx?|odt|rtf)")) continue;
+                    if (category == 3 && !"artifact".equals(item.optString("source"))) continue;
+                }
+                String match = value(item, "name", "") + " " + (files ? value(item, "rel", "") : toolName(item) + " " + toolDescription(item) + " " + value(item, "pluginId", "") + " " + value(item, "tools", ""));
+                if (match.toLowerCase(Locale.ROOT).contains(keyword)) result.add(item);
+            }
+            if (!files && category == 0) java.util.Collections.sort(result, (a,b) -> Boolean.compare(b.optBoolean("enabled"),a.optBoolean("enabled")));
+            if (result.isEmpty()) {
+                addEmptyHint(list, files ? "library" : "plugin", keyword.isEmpty() ? "暂无" + categories[category] + (files && category == 0 ? "文件" : "") : "未找到相关结果", keyword.isEmpty() ? "" : "换个关键词或分类试试");
+                return;
+            }
+            addPageSection(list, (files && category == 0 ? "最近文件" : categories[category]) + " · " + result.size());
+            for (JSONObject item : result) {
+                if (files) addFileEntry(list, item); else addTool(list, item, category);
+            }
+        }
+    }
+    private String toolName(JSONObject obj) { return value(obj, "displayName", value(obj, "name", value(obj, "id", "工具"))); }
+    private String toolDescription(JSONObject obj) {
+        return value(obj, "shortDescription", value(obj, "description", value(obj, "longDescription", "")));
+    }
+    private String toolInfo(JSONObject item, int type) {
+        if (type == 2) {
+            JSONArray tools = item.optJSONArray("tools");
+            int count = item.optInt("toolCount", tools == null ? 0 : tools.length());
+            return value(item, "pluginId", "本机服务") + " · " + count + " 个工具";
+        }
+        String desc = toolDescription(item);
+        if (!desc.isEmpty()) return desc;
+        return type == 1 ? value(item, "pluginId", "本机技能") : value(item, "developerName", "本机插件");
+    }
+    private void addTool(LinearLayout list, JSONObject item, int type) {
+        LinearLayout row = stack(false);
+        row.setBackground(touch(0, 16));
+        row.setPadding(dp(4), dp(13), dp(4), dp(13));
+        String id = type == 0 ? "plugin" : type == 1 ? "spark" : "filter";
+        Glyph icon = new Glyph(this, id, cTx, 23);
+        icon.setBackground(roundBg(cCard2, 14, 0));
+        row.addView(icon, llp(dp(44), dp(44)));
+        LinearLayout col = stack(true);
+        col.setPadding(dp(13), 0, dp(8), 0);
+        col.addView(single(toolName(item), 16, cTx, true));
+        TextView desc = textView(toolInfo(item, type), 13, cTx3, false);
+        desc.setMaxLines(2); desc.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(desc, llpMargin(MATCH, WRAP, 0, 3, 0, 0));
+        row.addView(col, grow());
+        if (type != 2 && !item.optBoolean("enabled", true)) row.addView(single("未启用", 12, cTx3, false));
+        else row.addView(new Glyph(this, "right", cTx3, 17), llp(dp(20), dp(20)));
+        row.setOnClickListener(v -> toolDetail(item, type));
+        list.addView(row, llp(MATCH, WRAP));
+    }
+    private void toolDetail(JSONObject item, int type) {
+        String name = toolName(item);
+        LinearLayout card = sheetCard(name);
+        String full = value(item, "longDescription", value(item, "description", toolInfo(item, type)));
+        TextView info = textView(full, 15, cTx2, false);
+        info.setTextIsSelectable(true);
+        info.setLineSpacing(dp(4), 1f);
+        card.addView(info, llp(MATCH, WRAP));
+        boolean enabled = item.optBoolean("enabled", true);
+        if (type == 2) {
+            JSONArray tools = item.optJSONArray("tools");
+            if (tools != null && tools.length() > 0) addSectionLabel(card, "可用工具");
+            for (int i = 0; tools != null && i<tools.length(); ++i) {
+                JSONObject tool = tools.optJSONObject(i);
+                String label = value(tool, "name", tool == null ? tools.optString(i, "") : "");
+                if (label.isEmpty()) continue;
+                card.addView(textView(label, 14, cTx, true), llpMargin(MATCH, WRAP, 0, 10, 0, 0));
+                addSmall(card, value(tool, "description", ""));
+            }
+            if (tools != null && item.optInt("toolCount") > tools.length()) addSmall(card, "电脑端仅返回前 " + tools.length() + " 项");
+            enabled = "ready".equals(value(item, "status", "ready")) && tools != null && tools.length() > 0;
+        } else {
+            String source = type == 0 ? value(item, "developerName", "本机插件") : value(item, "pluginId", "本机技能");
+            addSmall(card, source + (enabled ? " · 已启用" : " · 未启用"));
+        }
+        if (enabled && !isReadOnly()) {
+            addHint(card, "将使用请求放入草稿，你可以编辑后再发送。");
+            TextView use = makePrimary("加入草稿");
+            use.setOnClickListener(v -> {
+                closePage();
+                insertPrompt("请使用" + (type == 0 ? "插件 " : type == 1 ? "技能 " : " MCP 服务 ") + value(item, "name", name) + " 帮我");
+            });
+            card.addView(use, llp(MATCH, WRAP));
+        }
+        showSheetCard(card);
+    }
+    private boolean isTextFile(String name) {
+        return name.toLowerCase(Locale.ROOT).matches(".*\\.(txt|md|markdown|json|csv|tsv|log|xml|html?|css|js|jsx|ts|tsx|py|java|kt|sql|yaml|yml|toml|ini|sh|ps1|go|rs|c|cpp|h)");
+    }
+    private void addFileEntry(LinearLayout list, JSONObject file) {
+        String name = value(file, "name", "文件");
+        String key = value(file, "key", value(file, "id", ""));
+        String relative = value(file, "rel", "");
+        boolean image = file.optBoolean("isImage", isImageName(name));
+        boolean document = file.optBoolean("isText") || isTextFile(name);
+        String url = withToken("/api/library/file?key=" + enc(key) + "&dl=0&v=" + file.optLong("mtimeMs"));
+        LinearLayout row = stack(false);
+        row.setMinimumHeight(dp(72));
+        row.setPadding(dp(4), dp(8), 0, dp(8));
+        row.setBackground(touch(0, 16));
+        if (image && !key.isEmpty()) {
+            ImageView thumb = new ImageView(this);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumb.setBackground(roundBg(cCard2, 12, 0));
+            thumb.setClipToOutline(true);
+            row.addView(thumb, llp(dp(46), dp(46)));
+            loadImage(url, thumb, 180);
+        } else {
+            Glyph g = new Glyph(this, "file", cTx2, 23);
+            g.setBackground(roundBg(cCard2, 12, 0));
+            row.addView(g, llp(dp(46), dp(46)));
+        }
+        LinearLayout col = stack(true);
+        col.setPadding(dp(12), 0, dp(6), 0);
+        TextView title = single(name, 15, cTx, true);
+        title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        col.addView(title);
+        String source = "artifact".equals(file.optString("source")) ? "产物" : "工作区";
+        col.addView(single(source + " · " + fmtSize(file.optLong("size")) + " · " + (relative.isEmpty() ? extOf(name) : relative), 12, cTx3, false), llpMargin(MATCH, WRAP, 0, 4, 0, 0));
+        row.addView(col, grow());
+        if (!key.isEmpty()) {
+            Runnable download = () -> downloadToDevice(withToken("/api/library/file?key=" + enc(key) + "&dl=1"), name);
+            row.addView(action("download", "下载" + name, v -> download.run()));
+            row.setOnClickListener(v -> previewFile(url, name, image, document, download));
+        }
+        list.addView(row, llp(MATCH, WRAP));
+    }
+    private void previewFile(String url, String name, boolean image, boolean text, Runnable download) {
+        if (image && isImageName(name) && !name.toLowerCase(Locale.ROOT).endsWith(".svg") && !name.toLowerCase(Locale.ROOT).endsWith(".ico")) { showImageDialog(url, name); return; }
+        LinearLayout card = sheetCard(name);
+        TextView button = makePrimary("下载到设备");
+        button.setOnClickListener(v -> download.run());
+        card.addView(button, llpMargin(MATCH, WRAP, 0, 3, 0, 14));
+        TextView body = textView(text ? "正在读取文本…" : "此文件暂不支持预览，可下载后使用其他应用打开。", 14, cTx2, false);
+        body.setTextIsSelectable(true);
+        body.setLineSpacing(dp(3), 1f);
+        card.addView(body, llp(MATCH, WRAP));
+        showSheetCard(card);
+        if (!text) return;
+        final Dialog textPreview = sheetDlg;
+        io.execute(() -> {
+            String result;
+            try (InputStream stream = openPreviewStream(url)) { result = FileContent.preview(stream); }
+            catch (Exception e) { result = "预览失败，请检查电脑连接或刷新列表。"; }
+            final String shown = result;
+            ui.post(() -> {
+                if (!destroyed && textPreview == sheetDlg) {
+                    String lower = name.toLowerCase(Locale.ROOT);
+                    if (lower.endsWith(".md") || lower.endsWith(".markdown")) body.setText(markdown(shown));
+                    else { if (!lower.endsWith(".txt")) body.setTypeface(Typeface.MONOSPACE); body.setText(shown); }
+                }
+            });
+        });
+    }
+
+    private void openProjectsPage() {
+        showPage("项目", null);
+        LinearLayout body = currentPageBody();
+        if (body == null) return;
+        body.removeAllViews();
+        addPageSection(body, "当前工作区");
+        LinearLayout cur = makeListCard();
+        cur.addView(textView(baseName(cwd).isEmpty() ? "未选择项目" : baseName(cwd), 14, cTx, true), llp(MATCH, WRAP));
+        addSmall(cur, cwd);
+        TextView edit = textView("更改工作区", 14, cPurple, true);
+        edit.setMinHeight(dp(48));
+        edit.setGravity(Gravity.CENTER_VERTICAL);
+        edit.setPadding(0, dp(8), 0, 0);
+        edit.setOnClickListener(v -> { closePage(); editPreferences(true); });
+        cur.addView(edit);
+        body.addView(cur, llpMargin(MATCH, WRAP, 0, 0, 0, 14));
+        addPageSection(body, "最近会话的项目");
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < threadsArr.length(); i++) {
+            JSONObject th = threadsArr.optJSONObject(i);
+            if (th == null) continue;
+            String p = value(th, "cwd", "");
+            if (p.isEmpty() || seen.contains(p)) continue;
+            seen.add(p);
+            final String path = p;
+            LinearLayout card = makeListCard();
+            card.addView(textView(baseName(p), 13.5f, cTx, true), llp(MATCH, WRAP));
+            addSmall(card, p);
+            card.setOnClickListener(v -> {
+                JSONObject b = new JSONObject();
+                try { b.put("cwd", path); } catch (Exception ignored) {}
+                apiPost("/api/settings", b, new JsonCb() {
+                    @Override public void onOk(JSONObject j) { cwd = j.optString("cwd", path); closePage(); updateHeader(); toast("已切换工作区：" + baseName(cwd)); }
+                    @Override public void onErr(String msg) { toast(msg); }
+                });
+            });
+            body.addView(card, llpMargin(MATCH, WRAP, 0, 0, 0, 8));
+        }
+        if (seen.isEmpty()) addSmall(body, "还没有其他带工作区的会话。");
+    }
+
+    // 防止编译器把常量当 0 用
+    private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+    private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+}

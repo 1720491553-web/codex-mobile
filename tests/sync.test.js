@@ -1,0 +1,114 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { fixture } = require('./fixture');
+const { cleanThreadCwd } = require('../lib/thread-store');
+
+async function setup(t, options) {
+  const f = await fixture(options);
+  t.after(() => f.close());
+  return f;
+}
+const row = (f, id) => f.db.prepare('SELECT * FROM threads WHERE id=?').get(id);
+
+test('local pairing runs separately from the API and retains old clients', async t => {
+  const f = await setup(t);
+  assert.equal((await fetch(f.url + '/health').then(r => r.json())).ready, true);
+  assert.equal((await fetch(f.url + '/pair-info')).status, 401);
+  assert.equal((await fetch(f.url + '/pair')).url, f.pair + '/pair');
+  assert.equal((await fetch(f.pair + '/api/state')).status, 404);
+  assert.equal((await fetch(f.url + '/api/state')).status, 401);
+  const pair = await fetch(f.pair + '/pair-info').then(r => r.json());
+  assert.equal(pair.port, Number(new URL(f.url).port));
+  assert.equal((await fetch(f.url + '/api/state?t=' + pair.token)).status, 200);
+  const s = await f.api('state');
+  assert.equal(s.state.userName, '我'); assert.equal(s.state.appName, 'Codex 远程');
+  assert.equal(s.state.token, undefined);
+});
+test('native archive, unarchive and live desktop toggles keep read-only history coherent', async t => {
+  const f = await setup(t), events = await f.events(); t.after(events.close);
+  const init = await events.next('init');
+  assert.deepEqual(init.state.archived.map(r => r.id), ['gamma']);
+  assert.equal(init.thread.id, 'alpha');
+  const a = await f.api('archive', { threadId: 'alpha', archived: true });
+  assert.equal(a.currentThreadId, null); assert.equal(a.state.effort, 'medium');
+  assert.equal(row(f, 'alpha').archived, 1); assert.ok(row(f, 'alpha').archived_at > 0);
+  assert.equal((await events.next('init')).thread, null);
+  const list = await f.api('threads');
+  assert.deepEqual(list.threads.map(r => r.id), ['beta']);
+  assert.equal(list.archived.length, 2);
+  const read = await f.api('switch', {threadId: 'alpha'});
+  assert.ok(read.thread.readOnly && read.thread.archived && read.thread.notice);
+  await events.next('init', j => j.thread?.id === 'alpha');
+  await assert.rejects(f.api('settings', {threadId:'alpha', effort:'low'}), {status:409});
+  f.db.exec("UPDATE threads SET archived=1,archived_at=888 WHERE id='beta'");
+  const changed = await events.next('threads', x => x.archived.length === 3);
+  assert.equal(changed.currentThreadId, 'alpha');
+  await f.api('archive', {threadId:'alpha', archived:false});
+  assert.equal(row(f, 'alpha').archived_at, null);
+  const active = await events.next('init', j => j.thread?.id === 'alpha');
+  assert.equal(active.thread.readOnly, false); assert.equal(active.thread.notice, null);
+  f.db.exec("UPDATE threads SET archived=1,archived_at=1000 WHERE id='alpha'");
+  assert.equal((await events.next('init')).state.currentThreadId, null);
+  f.db.exec("UPDATE threads SET archived=0,archived_at=NULL WHERE id='alpha'");
+  const undone = await events.next('threads', x => x.threads.some(r => r.id === 'alpha'));
+  assert.ok(!undone.archived.some(r => r.id === 'alpha'));
+});
+test('archive rejects local and desktop running tasks, no database changes', async t => {
+  const f = await setup(t);
+  f.busy.add('beta');
+  await assert.rejects(f.api('archive', {threadId:'beta',archived:true}), {status:409});
+  f.notify('turn/started', {threadId:'alpha', turn:{id:'active'}});
+  await assert.rejects(f.api('archive', {threadId:'alpha',archived:true}), {status:409});
+  await assert.rejects(f.api('new', {}), {status:409});
+  assert.equal(row(f, 'alpha').archived + row(f, 'beta').archived, 0);
+  assert.deepEqual(f.calls, ['thread/read']);
+});
+test('effort/model are per thread, new defaults only update root TOML fields', async t => {
+  const f = await setup(t), events = await f.events(); t.after(events.close);
+  const original = fs.readFileSync(f.defaults, 'utf8');
+  assert.equal((await events.next('init')).thread.effort, 'high');
+  await f.api('settings', {threadId:'alpha', model:'sample-a', effort:'persistent'});
+  assert.equal(row(f, 'alpha').reasoning_effort, 'persistent');
+  assert.equal(row(f, 'beta').reasoning_effort, 'low');
+  assert.equal(fs.readFileSync(f.defaults, 'utf8'), original);
+  const b = await f.api('switch', {threadId:'beta'});
+  assert.equal(b.state.effort, 'low'); assert.equal(b.state.model, 'sample-b');
+  await assert.rejects(f.api('settings', {threadId:'beta',effort:'persistent'}), {status:400});
+  await assert.rejects(f.api('settings', {threadId:'missing',effort:'low'}), {status:404});
+  await f.api('settings', {threadId:'alpha',effort:'ultra'});
+  assert.equal((await f.api('state')).state.effort,'low');
+  f.db.exec("UPDATE threads SET model='sample-a', reasoning_effort='max' WHERE id='beta'");
+  await events.next('settings', d => d.threadId === 'beta' && d.effort === 'max' && d.model === 'sample-a');
+  await f.api('settings', {threadId:'',model:'sample-b',effort:'medium'});
+  const st = await f.api('state');
+  assert.equal(st.state.effort, 'max'); assert.equal(st.state.model,'sample-a');
+  assert.equal(st.state.defaultModel,'sample-b');
+  const txt = fs.readFileSync(f.defaults,'utf8');
+  assert.ok(txt.startsWith('model = "sample-b" # desktop\r\n'));
+  assert.ok(txt.endsWith('[profiles.demo]\r\nmodel = "profile-model"\r\n'));
+  const n = await f.api('new', {threadId:'beta'});
+  assert.equal(n.thread, null); assert.equal(n.state.model,'sample-b'); assert.equal(n.state.effort,'medium');
+  assert.equal((await f.api('state')).thread,null);
+  assert.equal((await f.api('switch',{threadId:'alpha'})).thread.filesByTurn['turn-alpha'].length, 2);
+  assert.equal((await f.api('switch',{threadId:'beta'})).thread.filesByTurn['turn-alpha'],undefined);
+});
+test('slow history response cannot replace the last selection', async t => {
+  const f = await setup(t);
+  let release;
+  f.slow.set('beta', new Promise(r => { release = r; }));
+  const first = f.api('switch',{threadId:'beta'});
+  while (!f.calls.includes('thread/read')) await new Promise(r => setImmediate(r));
+  const last = await f.api('switch',{threadId:'gamma'});
+  release(); await assert.rejects(first, {status:409});
+  assert.equal(last.state.currentThreadId, 'gamma');
+  assert.equal((await f.api('state')).thread.id,'gamma');
+});
+test('archived records remain visible beyond 300 rows', async t => {
+  const f = await setup(t, {seed: ({insert})=>{for (let i=0; i<320; i++) insert('many'+i,'历史'+i,true,'sample-a','low',undefined,null,1000+i);}});
+  const j = await f.api('threads');
+  assert.equal(j.archived.length,321); assert.ok(j.archived.some(r => r.id==='gamma'));
+  assert.equal(cleanThreadCwd('\\\\?\\C:\\Demo'),'C:\\Demo');
+  assert.equal(cleanThreadCwd('\\\\?\\UNC\\server\\files'),'\\\\server\\files');
+});
