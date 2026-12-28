@@ -1,29 +1,50 @@
-# 从源码构建和验证
+# 从干净源码构建 v1.9.0
 
-[项目首页](../README.md) · [安装说明](guide.md) · [第三方组件](../THIRD_PARTY_NOTICES.md)
+[项目首页](../README.md) · [普通安装教程](guide.md) · [依赖和许可](../THIRD_PARTY_NOTICES.md) · [发布说明](release-1.9.0.md)
 
-日常连接手机可以直接下载[电脑端 Skill](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/codex-mobile-skill-v1.8.0.zip)和[安卓 APK](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/CodexRemote-v1.8.0.apk)。以下步骤供持有**完整仓库源码**的开发者使用，示例环境为 Windows PowerShell。
+以下命令从完整源码的根目录执行，适用于 Windows x64。普通用户直接下载[发布包](https://github.com/1720491553-web/codex-mobile/releases/tag/v1.9.0)即可，无需安装这些构建工具。项目不附带编译工具链和签名密钥。
 
-## 源码导航
+## 电脑端
 
-| 路径 | 用途 |
+准备 Git、Node.js 24.x（内置 SQLite）和 npm。用干净目录检出发布标签，勿在运行中的桥接目录执行依赖安装。
+
+```powershell
+git clone --branch v1.9.0 https://github.com/1720491553-web/codex-mobile.git
+Set-Location codex-mobile
+npm ci --ignore-scripts --no-audit --no-fund
+node scripts/bundle-relay.js
+.\skills\codex-mobile\start.cmd -Check
+.\scripts\relay-setup.cmd -Check
+```
+
+依赖来自 `package-lock.json`，请保留平台可选依赖。Windows x64 使用 npm 对应的原生数据通道模块。两条检查命令均不启动桥接、不连接服务器。确认已有 Codex 可正常使用且没有旧桥接在途任务，再双击 `skills\codex-mobile\start.cmd`。根目录的 `start-bridge.vbs` 为同一启动器的快捷入口。
+
+### 本机配置
+
+查看[环境变量示例](../.env.example)。启动器从进程环境读取变量，不会自动载入文件。例如在当前 PowerShell 设置 `$env:CODEX_MOBILE_STUN='off'` 后从同一窗口启动。模型服务地址与认证由电脑原有 Codex 配置管理。本项目无需第二份密钥。
+
+| 变量 | 作用 |
 | --- | --- |
-| `android/java/com/xiaoyu/codexmobile/` | 原生 Java 界面、流式渲染、相机、配对与预览 |
-| `android/AndroidManifest.xml`、`android/res/` | 版本、权限、主题和透明图标 |
-| `server.js` | 本机桥接、Codex 子进程、HTTP、SSE 和文件传输 |
-| `lib/config.js`、`lib/thread-store.js` | 运行目录、配对状态、默认配置与会话数据库 |
-| `pair.html`、`index.html` | 电脑配对管理页和独立浏览器客户端。安卓应用使用原生控件。 |
-| `tests/` | 临时数据库、模拟 RPC、文件传输、二维码和离线 UI 回归 |
-| `skills/codex-mobile/` | 电脑端启动器、配对与项目维护指引 |
+| `CODEX_MOBILE_BIN` | 可指定兼容 app-server 的可执行文件完整路径，默认查本机安装或 PATH |
+| `CODEX_HOME` | 电脑端本地设置及会话索引位置，默认在用户目录的 .codex |
+| `CODEX_MOBILE_DATA` | 技能启动器默认使用 `%LOCALAPPDATA%\CodexRemote\bridge`，直接运行 `node server.js` 默认使用程序目录。为数据选本人专用、可写且位于工作区外的目录 |
+| `CODEX_MOBILE_CWD` | 首次使用的工作区，默认在用户目录的 CodexWorkspace |
+| `CODEX_MOBILE_HOST`、`CODEX_MOBILE_PORT` | 业务接口默认监听 `0.0.0.0` 的 8787 端口。只在可信专用网络允许访问。WebRTC 与中继转入的请求还需要回环访问 |
+| `CODEX_MOBILE_PAIR_PORT` | 管理页默认只在 `127.0.0.1` 的 8788 端口提供服务 |
+| `CODEX_MOBILE_STUN` | 值设为 `off` 时关闭电脑端公共 STUN 地址查询 |
 
-## 准备工具链
+桥接要求任务使用 `workspace-write`，任务不能自动获取沙箱外的额外权限。桥接本身还会读写电脑会话索引、工作区和默认配置。不要公开服务端口、导出运行目录或让多个实例共享一个数据目录。
 
-- [Node.js](https://nodejs.org/zh-cn/download) 24.x，支持内置 `node:sqlite`。桥接和 Node 测试均不需要安装 npm 包。
-- JDK 17、Android SDK Platform 34、Build-Tools 34.0.0。需有 `aapt.exe`、`aapt2.exe`、`d8.bat`、`apksigner.bat` 和 `zipalign.exe`。
-- [ZXing Core 3.5.3](https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar)。本版所用 JAR 的 SHA256 为 `8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82`。
-- 构建离线演示包还需要 Python 3。工具链、依赖及签名材料均需自行准备。
+## 原生 Android
 
-在仓库根目录打开 PowerShell，根据实际安装位置修改下列路径。
+使用 JDK 17、Android SDK Platform 34、Build-Tools 34.0.0、PowerShell 7 或 Windows PowerShell 5.1。后者需符合本机脚本执行策略。准备两项依赖并核对 SHA256。
+
+| 构建依赖 | SHA256 |
+| --- | --- |
+| [ZXing Core 3.5.3](https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar) | `8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82` |
+| [WebRTC Android prefixed stripped 150.7871.10](https://repo.maven.apache.org/maven2/io/github/webrtc-sdk/android-prefixed-stripped/150.7871.10/android-prefixed-stripped-150.7871.10.aar) | `9032a662101426b384b2a24c4badb2a6706cf53486591c6de00e0e2f033d21a6` |
+
+按自己的工具安装位置修改以下示例。构建脚本会核对 WebRTC 存档，编译 Java 与资源，生成 DEX 并打入对应的原生库和许可文本。
 
 ```powershell
 $env:JAVA_HOME = 'C:\Tools\jdk-17'
@@ -31,70 +52,38 @@ $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
 $env:ANDROID_BUILD_TOOLS = Join-Path $sdk 'build-tools\34.0.0'
 $env:ANDROID_JAR = Join-Path $sdk 'platforms\android-34\android.jar'
 $env:ZXING_JAR = 'C:\Tools\core-3.5.3.jar'
-Get-FileHash -Algorithm SHA256 -LiteralPath $env:ZXING_JAR
+$env:WEBRTC_AAR = 'C:\Tools\android-prefixed-stripped-150.7871.10.aar'
+Get-FileHash -Algorithm SHA256 -LiteralPath $env:ZXING_JAR,$env:WEBRTC_AAR
+.\build-android.ps1 -Unsigned
+.\build-android.ps1 -Unsigned -Abi arm64-v8a
 ```
 
-## 测试与构建
+产物在 `android/build/`。通用版包含 arm64-v8a、armeabi-v7a、x86、x86_64。带 `-unsigned` 的文件不可直接安装。自建包使用自己的密钥，在私密终端指定 `-Keystore` 和 `-KeyAlias`，由脚本提示本机输入口令。不要把口令放入命令行或仓库。只有原签名才能覆盖官方发布渠道的旧包，运行测试应使用隔离包名。
+
+## 验证
 
 ```powershell
+$env:CODEX_BASH = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'usr\bin\sh.exe'
+node --test tests/*.test.js
 node tests/android/run-pairing.js
 node tests/android/run-files.js
-node --test tests/pair-page.test.js tests/sync.test.js tests/files.test.js
-.\build-android.ps1 -Unsigned
-```
-
-配对和文件检查使用 Java。Node 测试使用临时目录、虚构会话和模拟 RPC，需要能访问本机随机回环端口，无须登录或启动真实桥接。测试不会发送模型请求。
-
-未签名产物位于 `android/build/`，仅适合检查构建结果。要安装自行构建的 APK，请使用自己保管的签名库及别名。下例中的路径是占位符，请换成本机绝对路径，口令按提示输入。
-
-```powershell
-.\build-android.ps1 -Keystore 'D:\Private\my-release.jks' -KeyAlias 'my-key'
-```
-
-签名成功后脚本将 APK 输出到项目根目录。自行签名的 APK 无法覆盖不同签名的同包名应用。如需并行检查界面，请使用下方隔离包，保留原应用和配对数据。禁止提交签名库、密钥、口令、运行日志及 `state.json`。
-
-## 离线演示包
-
-```powershell
 python tests/android/build-preview.py
-& "$env:ANDROID_BUILD_TOOLS\aapt.exe" dump badging .\android\build\offline\preview.apk
 ```
 
-脚本在临时目录复制原生代码，替换网络请求、注入虚构数据并移除权限。输出包名为 `com.xiaoyu.codexmobile.qa`，使用独立测试签名。确认包名和权限后再安装到测试设备。在只连接一台测试设备且已安装 adb 时可运行下面的命令。
+Node 测试使用临时目录和虚构数据。安装器测试使用 Bash 与隔离的命令替身。若找不到 Bash，对应测试会跳过，请查看汇总。预览包 `android/build/offline/preview.apk` 必须是 `com.xiaoyu.codexmobile.qa`，无网络权限，签名与正式版分离。Python 3 用于隔离构建。Android 设备测试按[测试说明](../tests/README.md)执行。
+
+## 维护者发布
+
+1. 检查清单、版本号、MITNC-1.0、历史 MIT 和第三方声明。签名后确认包名 `com.xiaoyu.codexmobile`、版本 1.9.0 / 12、最低 API 26、目标 API 34，与上版证书一致。原发布证书 SHA256 为 `6840d6d5fbf868292d812c756d5852276aa32b6b25dba4fbb0145ab4702700a1`。
+2. 在空目录中按[脚本说明](../scripts/README.md)生成分发包，执行包内自检。不要把 `state.json`、实机数据、签名材料、构建缓存或完整依赖目录提交到 Git。上传到 Releases 的 APK 必须通过覆盖安装与签名检查。
+3. 选择已检查的提交创建对应标签。上传审核过的发布目录文件、校验清单与[中文版说明](release-1.9.0.md)。重新下载附件并比较 SHA256，同时验证标签源码能构建。不要用新附件覆盖历史版本。
+
+在已下载的目录中执行以下命令。为兼容 Windows SDK 的路径处理，先切换到 APK 所在目录，传入英文文件名。
 
 ```powershell
-adb install -r .\android\build\offline\preview.apk
-adb shell am start -n com.xiaoyu.codexmobile.qa/com.xiaoyu.codexmobile.MainActivity --es screen sample --es theme light
+Get-FileHash -Algorithm SHA256 .\CodexRemote-v1.9.0.apk
+& "$env:ANDROID_BUILD_TOOLS\apksigner.bat" verify --verbose --print-certs CodexRemote-v1.9.0.apk
+& "$env:ANDROID_BUILD_TOOLS\zipalign.exe" -c 4 CodexRemote-v1.9.0.apk
 ```
 
-可将 `sample` 换成 `draft`、`readonly`、`stream` 或 `sheet`。单独使用构建脚本的 `-TestPackage` 参数只会调整包名和内容提供者标识，隔离演示必须运行 `build-preview.py`。
-
-## 电脑桥接的可选配置
-
-在启动桥接前设置环境变量。首次启动后部分设置会保存在本机的 `state.json`，已有配置的工作目录可在手机端更改。
-
-| 变量 | 默认值或用途 |
-| --- | --- |
-| `CODEX_MOBILE_BIN` | 优先使用本机安装目录的 Codex，否则从 PATH 查找。也可指定可执行文件完整路径。 |
-| `CODEX_HOME` | 用户目录下的 `.codex`，含电脑端配置与会话索引 |
-| `CODEX_MOBILE_DATA` | 直接运行时默认是桥接程序目录，Skill 启动器默认使用 `%LOCALAPPDATA%\CodexRemote\bridge`。可设为本人专用、可写的绝对路径，用于保存状态和日志。 |
-| `CODEX_MOBILE_CWD` | 初始工作区默认为用户目录中的 `CodexWorkspace` |
-| `CODEX_MOBILE_HOST`、`CODEX_MOBILE_PORT` | 默认 `0.0.0.0` 和 `8787`，可限制监听地址或修改端口 |
-| `CODEX_MOBILE_PAIR_PORT` | 默认 `8788`。配对管理页仅监听 `127.0.0.1`。 |
-| `CODEX_MOBILE_REMOTE_URL` | 可选的 HTTPS 根地址，需要先建立可信的反向代理或隧道 |
-
-公开版启动器默认不打开远程隧道。桥接新建和恢复任务时请求 `workspace-write`，不会自动批准额外操作。桥接对桌面端会话索引、默认设置和文件的访问独立于任务沙箱。请只在可信环境使用，避免把本机数据目录放到共享文件夹或项目工作区中。
-
-## 核对 v1.8.0 发布包
-
-```powershell
-Get-FileHash -Algorithm SHA256 .\CodexRemote-v1.8.0.apk
-& "$env:ANDROID_BUILD_TOOLS\apksigner.bat" verify --verbose --print-certs .\CodexRemote-v1.8.0.apk
-```
-
-- [发布资产校验清单](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/SHA256SUMS.txt)涵盖正式 APK、电脑桥接包与技能包。
-- 包名 `com.xiaoyu.codexmobile`，版本 `1.8.0`，版本号 `11`，最低 API 26，目标 API 34。
-- APK SHA256 为 `e9e3343888ecdd1bb5b718995aeb04e3efad06f0613205462a0827f326f9dc0f`。
-- 签名证书 SHA256 为 `6840d6d5fbf868292d812c756d5852276aa32b6b25dba4fbb0145ab4702700a1`。
-
-更换本地编译工具、签名密钥或构建方式可能影响 APK 哈希。以上校验值仅用于核对已发布的原始文件。
+对照[发布校验清单](https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/SHA256SUMS.txt)。自行编译的 ZIP 时间戳和签名可能会改变哈希，核对源码构建时应逐项比对未签名负载。
