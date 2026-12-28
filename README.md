@@ -1,12 +1,23 @@
+**简体中文** · [English](README.en.md) · [日本語](README.ja.md)
+
 <p align="center"><img src="codex-cloud.png" width="88" alt="Codex 远程的透明云朵图标"></p>
 <h1 align="center">Codex 远程</h1>
 <p align="center">在安卓手机上接着电脑里的 Codex 会话工作，实时看进度，直接下载生成的文件。</p>
 <p align="center"><strong>v1.8.0</strong> · Android 8.0+ · Windows · <a href="LICENSE">MIT 开源</a></p>
 <p align="center"><a href="https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/CodexRemote-v1.8.0.apk"><strong>手机下载 APK · 384 KiB</strong></a>　·　<a href="https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/codex-mobile-skill-v1.8.0.zip"><strong>电脑下载 Skill · 含桥接</strong></a>　·　<a href="docs/guide.md"><strong>中文图文教程</strong></a></p>
 
-## 一个 Skill，一个小 APK
+## 电脑上能用 Codex，手机上也能接着做
 
-电脑已经装好并登录 Codex？把 **Skill** 解压到电脑，双击 `start.cmd`。手机安装 **约 384 KiB** 的原生 APK，扫码就能连接。电脑端会寻找可用的 Node.js，缺少内置 SQLite 时需安装 Node.js 24.x。无需在手机上安装开发环境，也不用把项目复制到手机。
+这款应用主要为已经在电脑上使用 Codex，却缺少手机远程入口的人设计。比如，你在中国大陆或其他地区，平时通过自定义 API 或兼容的模型中转服务使用 Codex，想在手机上看进度、补充要求，或者拿到电脑生成的文件。
+
+手机直接配对自己的电脑。**手机端无需另行登录 ChatGPT，也不用再填一次模型 API Key。** 请先确认电脑端 Codex 能正常工作并支持 `app-server`。模型、用量、费用和可用范围取决于你在电脑上选择的服务。项目不提供模型、账号或 API 额度。
+
+> [!IMPORTANT]
+> **v1.8.0 的旧版跨局域网连接目前无法使用。** 请把手机和电脑接入同一可信局域网。下一版正在重构连接层，计划优先使用局域网，其次尝试 WebRTC 点对点直连。只有用户明确开启后，才允许通过可选的自托管中继连接。当前下载的 v1.8.0 不包含这套新架构。
+
+## 一个 Skill，一个 384 KiB 的原生 APK
+
+电脑端 Skill 已包含桥接，解压后双击 `start.cmd`。手机端使用原生 Android 控件，扫码或粘贴配对链接即可连接。电脑需要支持内置 SQLite 的 Node.js，建议使用 24.x。项目文件留在电脑上。
 
 ![雷电模拟器中的深色首页、会话和文件下载、浅色设置](docs/images/overview.png)
 
@@ -18,15 +29,14 @@
 
 手机连 Wi-Fi，电脑连同一路由器的 Wi-Fi 或网线。请求、文件和进度直接在两台设备之间传输，项目方不设中转平台。局域网默认使用 HTTP，请选择可信网络。
 
-### 外出用 4G、5G 或其他 Wi-Fi，无需自备公网 IP 或租服务器
+### 模型中转和网络中继有什么区别？
 
-电脑可主动连到可信的 HTTPS 反向隧道服务，手机通过隧道地址访问电脑。也可以用已配置好的专用网络。跨网能否连接取决于网络可达性和所选服务。[查看跨网设置](docs/guide.md#跨网络连接)
-
-| 连接方式 | 数据经过哪里 | 使用前要知道 |
+| 名称 | 连接哪两端 | 什么时候用 |
 | --- | --- | --- |
-| 局域网直连 | 手机 ↔ 电脑 | 默认方式，设备需能互访 |
-| 专用网络 | 手机 ↔ 所选网络 ↔ 电脑 | 是否中继取决于网络配置 |
-| HTTPS 反向隧道 | 手机 ↔ 隧道提供方 ↔ 电脑 | 默认关闭。选用 Serveo 等服务会经过第三方，终止 HTTPS 的服务方可能接触内容和凭证 |
+| 模型 API 中转服务 | 电脑上的 Codex ↔ 模型服务 | 取决于原有电脑配置，手机配对不会修改模型服务地址或密钥 |
+| 手机与电脑的网络中继 | 安卓手机 ↔ 自选服务器 ↔ 电脑 | 新版的可选方案，默认关闭。用于无法直接连接的网络，涉及服务器费用与数据隐私 |
+
+局域网连接无需自行搭建服务器。计划中的 WebRTC 直连可能使用 STUN 查询地址映射，业务数据直接在两端传输。受运营商网络、路由器或防火墙影响，部分网络可能无法直连。
 
 ### 电脑实时推送，手机随时查看
 
@@ -52,7 +62,7 @@
 | 调用电脑上的工具 | 从「更多」查看插件、技能和 MCP 服务，搜索工具、读说明，点「加入草稿」后补充任务。联网搜索也可以加入请求。 |
 | 调整常用入口 | 长按「更多」里的工具可固定到底栏，最多两个。设置支持浅色、深色、跟随系统、自定义称呼及工作区。 |
 
-**工具的执行条件**　加入草稿后由你确认发送。能否执行取决于电脑端启用的插件、服务、账号授权和网络权限。发送真实任务会使用电脑端账号的可用额度。
+**工具的执行条件**　加入草稿后由你确认发送。能否执行取决于电脑端启用的插件、服务、账号授权和网络权限。发送真实任务会使用电脑端配置的模型服务额度。
 
 ## 功能对应的源码
 
@@ -60,7 +70,7 @@
 | --- | --- |
 | 原生聊天、主题、模型滑条和流式显示 | [MainActivity.java](android/java/com/xiaoyu/codexmobile/MainActivity.java) · [系统栏](android/java/com/xiaoyu/codexmobile/SystemBars.java) |
 | 独立模型、思考强度、双向归档 | [会话存储](lib/thread-store.js) · [桥接与 SSE](server.js) |
-| 电脑启动、局域网与可选隧道 | [Skill 启动器](skills/codex-mobile/start.cjs) · [地址配置](lib/config.js) · [可选隧道脚本](remote-tunnel.ps1) |
+| 电脑启动、局域网与历史隧道代码 | [Skill 启动器](skills/codex-mobile/start.cjs) · [地址配置](lib/config.js) · [旧版隧道脚本（当前不可用）](remote-tunnel.ps1) |
 | 扫码、粘贴和相册识码 | [电脑配对页](pair.html) · [手机配对页](android/java/com/xiaoyu/codexmobile/PairingActivity.java) · [识码](android/java/com/xiaoyu/codexmobile/PairingQr.java) |
 | 附件与预览 | [文件读取](android/java/com/xiaoyu/codexmobile/FileContent.java) · [拍照临时文件](android/java/com/xiaoyu/codexmobile/CaptureProvider.java) |
 | 透明云朵图标 | [启动图标](android/res/mipmap-xxxhdpi/ic_launcher.png) · [云朵原图](codex-cloud.png) |
