@@ -1,0 +1,20 @@
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+set "runtime="
+for %%P in ("%LOCALAPPDATA%\Programs\nodejs\node.exe" "%ProgramFiles%\nodejs\node.exe" "%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe") do if not defined runtime if exist "%%~P" set "runtime=%%~P"
+if not defined runtime for %%P in (node.exe) do if not "%%~$PATH:P"=="" set "runtime=%%~$PATH:P"
+if not defined runtime (
+  echo Install Node.js 24 with SQLite, then try again.
+  if "%~1"=="" pause
+  exit /b 1
+)
+if /i "%~1"=="-Check" goto check
+if /i "%~1"=="--check" goto check
+if not "%~1"=="" exit /b 2
+"%runtime%" "%~dp0start.cjs"
+set "result=%errorlevel%"
+pause
+exit /b %result%
+:check
+"%runtime%" "%~dp0start.cjs" --check
+exit /b %errorlevel%
