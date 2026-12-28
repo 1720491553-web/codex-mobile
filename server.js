@@ -412,7 +412,7 @@ async function boot() {
   log('spawning app-server', CODEX);
   const instance = startAppServer();
   try {
-    await rpc('initialize', { clientInfo: { name: 'codex-mobile', version: '1.7.0', title: 'Codex Remote' }, capabilities: {} }, 30000);
+    await rpc('initialize', { clientInfo: { name: 'codex-mobile', version: '1.8.0', title: 'Codex Remote' }, capabilities: {} }, 30000);
     sendRaw({ jsonrpc: '2.0', method: 'initialized', params: {} });
     appReady = true; booting = false;
     try {

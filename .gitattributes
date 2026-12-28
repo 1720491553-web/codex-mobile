@@ -1,5 +1,6 @@
 * text=auto eol=lf
 *.vbs text eol=crlf
+*.cmd text eol=crlf
 *.png binary
 *.jpg binary
 *.jar binary
