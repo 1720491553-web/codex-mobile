@@ -2,7 +2,7 @@
 
 [项目首页](../README.md) · [安装说明](guide.md) · [第三方组件](../THIRD_PARTY_NOTICES.md)
 
-日常连接手机可以直接下载[电脑端 ZIP](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/CodexRemote-Bridge-v1.8.0.zip)和[安卓 APK](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/CodexRemote-v1.8.0.apk)。以下步骤供持有**完整仓库源码**的开发者使用，示例环境为 Windows PowerShell。
+日常连接手机可以直接下载[电脑端 Skill](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/codex-mobile-skill-v1.8.0.zip)和[安卓 APK](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/CodexRemote-v1.8.0.apk)。以下步骤供持有**完整仓库源码**的开发者使用，示例环境为 Windows PowerShell。
 
 ## 源码导航
 
@@ -14,7 +14,7 @@
 | `lib/config.js`、`lib/thread-store.js` | 运行目录、配对状态、默认配置与会话数据库 |
 | `pair.html`、`index.html` | 电脑配对管理页和独立浏览器客户端。安卓应用使用原生控件。 |
 | `tests/` | 临时数据库、模拟 RPC、文件传输、二维码和离线 UI 回归 |
-| `skills/codex-mobile/` | 可选的 Codex 项目维护指引 |
+| `skills/codex-mobile/` | 电脑端启动器、配对与项目维护指引 |
 
 ## 准备工具链
 
@@ -77,7 +77,7 @@ adb shell am start -n com.xiaoyu.codexmobile.qa/com.xiaoyu.codexmobile.MainActiv
 | --- | --- |
 | `CODEX_MOBILE_BIN` | 优先使用本机安装目录的 Codex，否则从 PATH 查找。也可指定可执行文件完整路径。 |
 | `CODEX_HOME` | 用户目录下的 `.codex`，含电脑端配置与会话索引 |
-| `CODEX_MOBILE_DATA` | 默认是桥接程序目录。可设为本人专用、可写的绝对路径，用于保存状态和日志。 |
+| `CODEX_MOBILE_DATA` | 直接运行时默认是桥接程序目录，Skill 启动器默认使用 `%LOCALAPPDATA%\CodexRemote\bridge`。可设为本人专用、可写的绝对路径，用于保存状态和日志。 |
 | `CODEX_MOBILE_CWD` | 初始工作区默认为用户目录中的 `CodexWorkspace` |
 | `CODEX_MOBILE_HOST`、`CODEX_MOBILE_PORT` | 默认 `0.0.0.0` 和 `8787`，可限制监听地址或修改端口 |
 | `CODEX_MOBILE_PAIR_PORT` | 默认 `8788`。配对管理页仅监听 `127.0.0.1`。 |
