@@ -613,7 +613,7 @@ function applyTheme(mode, persist){
   document.querySelectorAll('[data-theme-set]').forEach(b=>{ b.classList.toggle('on', b.getAttribute('data-theme-set') === S.themeMode); });
 }
 
-// ---------- 开源通用身份：用户名称 / 应用显示名称 ----------
+// ---------- 通用身份：用户名称 / 应用显示名称 ----------
 function userName(){ return (S.state && S.state.userName) || '我'; }
 function appName(){ return (S.state && S.state.appName) || 'Codex 远程'; }
 function applyIdentity(){
@@ -1336,7 +1336,7 @@ function openSettingsSheet(){
   html += '<input class="sheet-input" id="inUserName" maxlength="24" value="'+esc(st.userName||'我')+'" placeholder="例如 我 / Alex" autocomplete="off">';
   html += '<div class="field-lab">应用显示名称</div>';
   html += '<input class="sheet-input" id="inAppName" maxlength="24" value="'+esc(st.appName||'Codex 远程')+'" placeholder="Codex 远程" autocomplete="off">';
-  html += '<div class="sheet-hint">开源版不绑定任何个人信息，这里改成自己的称呼和应用名字后，会同步到电脑端与所有已连接设备。</div>';
+  html += '<div class="sheet-hint">默认不预设个人信息，这里改成自己的称呼和应用名字后，会同步到电脑端与所有已连接设备。</div>';
   html += '<button class="primary" id="btnIdentitySave">保存名称</button>';
   html += '<div class="sheet-label" style="margin-top:17px">工作区</div>';
   html += '<input class="sheet-input" id="inCwd" value="'+esc(st.cwd||'')+'" placeholder="例如 D:\\项目" autocomplete="off" spellcheck="false">';

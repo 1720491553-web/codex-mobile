@@ -1,0 +1,20 @@
+{
+  "name": "codex-remote-local",
+  "interface": {
+    "displayName": "Codex 远程 · 本地安装包"
+  },
+  "plugins": [
+    {
+      "name": "codex-mobile",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-mobile"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

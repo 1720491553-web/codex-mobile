@@ -1,89 +1,64 @@
 **简体中文** · [English](README.en.md) · [日本語](README.ja.md)
 
-<p align="center"><img src="codex-cloud.png" width="88" alt="Codex 远程的透明云朵图标"></p>
+<p align="center"><img src="codex-cloud.png" width="82" alt="Codex 远程透明云朵图标"></p>
 <h1 align="center">Codex 远程</h1>
-<p align="center">在安卓手机上接着电脑里的 Codex 会话工作，实时看进度，直接下载生成的文件。</p>
-<p align="center"><strong>v1.8.0</strong> · Android 8.0+ · Windows · <a href="LICENSE">MIT 开源</a></p>
-<p align="center"><a href="https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/CodexRemote-v1.8.0.apk"><strong>手机下载 APK · 384 KiB</strong></a>　·　<a href="https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/codex-mobile-skill-v1.8.0.zip"><strong>电脑下载 Skill · 含桥接</strong></a>　·　<a href="docs/guide.md"><strong>中文图文教程</strong></a></p>
+<p align="center">在安卓手机上继续电脑里的 Codex 会话，看任务进度，补充要求，下载生成的文件。</p>
+<p align="center"><strong>v1.9.0</strong> · 轻量原生 Android · 局域网直连 · WebRTC 跨网直连 · 自建中继默认关闭</p>
+<p align="center"><a href="https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/CodexRemote-v1.9.0.apk"><strong>手机通用版 · 约 14 MB</strong></a>　·　<a href="https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/codex-mobile-skill-v1.9.0.zip"><strong>电脑完整 Skill</strong></a>　·　<a href="https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/codex-mobile-plugin-v1.9.0.zip"><strong>电脑插件包</strong></a>　·　<a href="docs/desktop.md"><strong>安装图解</strong></a></p>
 
-## 电脑上能用 Codex，手机上也能接着做
-
-这款应用主要为已经在电脑上使用 Codex，却缺少手机远程入口的人设计。比如，你在中国大陆或其他地区，平时通过自定义 API 或兼容的模型中转服务使用 Codex，想在手机上看进度、补充要求，或者拿到电脑生成的文件。
-
-手机直接配对自己的电脑。**手机端无需另行登录 ChatGPT，也不用再填一次模型 API Key。** 请先确认电脑端 Codex 能正常工作并支持 `app-server`。模型、用量、费用和可用范围取决于你在电脑上选择的服务。项目不提供模型、账号或 API 额度。
+**电脑上已经能用 Codex，手机上缺一个远程入口？** 如果你在中国大陆或其他地区，平时在电脑上用自定义 API、兼容的模型中转服务，或者只是想在离开电脑时查看进度，可以把手机直接配到自己的电脑。手机无需另外登录 ChatGPT，也不用再填写模型密钥。模型范围、额度和费用沿用电脑端配置。本项目不提供模型、账号或额度。
 
 > [!IMPORTANT]
-> **v1.8.0 的旧版跨局域网连接目前无法使用。** 请把手机和电脑接入同一可信局域网。下一版正在重构连接层，计划优先使用局域网，其次尝试 WebRTC 点对点直连。只有用户明确开启后，才允许通过可选的自托管中继连接。当前下载的 v1.8.0 不包含这套新架构。
+> **v1.8.0 的旧跨局域网连接已不可用。** v1.9.0 改用一次性配对、WebRTC 直连和可选自建中继。请同时更新手机和电脑，用新版电脑生成新码。旧任务仍在运行时，按[并行升级步骤](docs/desktop.md#保留旧任务并行升级)操作。
 
-## 一个 Skill，一个 384 KiB 的原生 APK
+![一次性配对、独立模型和思考强度、实时推送状态](docs/images/overview.png)
 
-电脑端 Skill 已包含桥接，解压后双击 `start.cmd`。手机端使用原生 Android 控件，扫码或粘贴配对链接即可连接。电脑需要支持内置 SQLite 的 Node.js，建议使用 24.x。项目文件留在电脑上。
+## 下载与安装
 
-![雷电模拟器中的深色首页、会话和文件下载、浅色设置](docs/images/overview.png)
+手机装一个 APK，电脑选一个包。**第一次用，建议下载通用 APK 和完整 Skill。**
 
-> 截图来自雷电 Android 14 独立离线包，使用虚构数据。社区独立项目，与 OpenAI 无官方隶属关系。
-
-## 电脑在家，手机在身边
-
-### 同一局域网，手机直连电脑
-
-手机连 Wi-Fi，电脑连同一路由器的 Wi-Fi 或网线。请求、文件和进度直接在两台设备之间传输，项目方不设中转平台。局域网默认使用 HTTP，请选择可信网络。
-
-### 模型中转和网络中继有什么区别？
-
-| 名称 | 连接哪两端 | 什么时候用 |
+| 设备 | 下载 | 怎么选 |
 | --- | --- | --- |
-| 模型 API 中转服务 | 电脑上的 Codex ↔ 模型服务 | 取决于原有电脑配置，手机配对不会修改模型服务地址或密钥 |
-| 手机与电脑的网络中继 | 安卓手机 ↔ 自选服务器 ↔ 电脑 | 新版的可选方案，默认关闭。用于无法直接连接的网络，涉及服务器费用与数据隐私 |
+| Android 8.0 及以上 | [通用 APK](https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/CodexRemote-v1.9.0.apk) · [ARM64 APK](https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/CodexRemote-v1.9.0-arm64-v8a.apk) | 通用版支持四种架构，适合模拟器和不确定型号的设备。64 位 ARM 手机可选约 4 MB 的精简包，功能相同。 |
+| Windows x64 | [完整 Skill ZIP](https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/codex-mobile-skill-v1.9.0.zip) | 包含桥接、运行依赖、启动器、技能说明和中继部署助手。单独一个 `SKILL.md` 无法连接手机。 |
+| Windows x64 | [Codex 本地插件 ZIP](https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/codex-mobile-plugin-v1.9.0.zip) | 希望在插件列表管理时选这个。包含本地插件源、插件清单和完整 Skill。需要支持本地插件的 Codex CLI。 |
 
-局域网连接无需自行搭建服务器。计划中的 WebRTC 直连可能使用 STUN 查询地址映射，业务数据直接在两端传输。受运营商网络、路由器或防火墙影响，部分网络可能无法直连。
+1. **电脑**　准备可用的 Codex 和 Node.js 24.x。将所选电脑包完整解压至固定文件夹，双击 `install.cmd`。出现「安装完成」后双击 `start.cmd`，保持窗口打开。插件用户请保留解压目录。
+2. **浏览器**　检查自动打开的电脑页面显示「v1.9.0 · 一次性连接码」和「电脑已就绪」。首次建议选「同一局域网」，再选手机可以访问的网卡。
+3. **手机**　扫码、粘贴连接码或从图片识码。核对电脑地址后连接。在「头像 → 连接设置 → 高级连接信息」查看消息流是否为「实时推送」。
 
-### 电脑实时推送，手机随时查看
+![Windows 安装与手机首次配对流程](docs/images/connect.png)
 
-手机建立连接后，电脑通过 SSE 持续推送增量回复、命令和工具进度。任务在电脑上执行，电脑需要保持运行。这里描述的是手机与电脑之间的连接，Codex 模型和外部工具仍会访问相应服务。
+[电脑端安装、升级与卸载](docs/desktop.md) · [手机图文教程](docs/guide.md) · [免扫码和跨网配对](docs/pairing.md) · [全部附件与校验值](https://github.com/1720491553-web/codex-mobile/releases/tag/v1.9.0)
 
-## 第一次使用
+## 连接方式怎么选
 
-1. **电脑端**　完整解压[电脑端 Skill](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/codex-mobile-skill-v1.8.0.zip)，把其中的 `codex-mobile` 文件夹放入 `%USERPROFILE%\.codex\skills\`。双击文件夹内的 `start.cmd`，保留窗口。已有同名技能时请先保留本地配置。
-2. **配对页**　在电脑浏览器打开[本机配对页](http://127.0.0.1:8788/pair)，选择手机能访问的网卡。
-3. **手机端**　安装[正式 APK](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/CodexRemote-v1.8.0.apk)，打开「Codex 远程」扫码，也可以粘贴配对链接或从图片识码。同签名 v1.6.2 可直接更新。
+| 当前网络 | 选择 | 需要知道的事 |
+| --- | --- | --- |
+| 同一可信 Wi-Fi 或路由器 | 局域网直连 | 电脑也可接网线。手机与电脑直接通信，局域网默认使用 HTTP。 |
+| 外出使用 4G、5G 或其他 Wi-Fi | [WebRTC 跨网直连](docs/pairing.md) | 电脑出码，手机回传，电脑确认。家里无需固定公网 IP 或自建服务器。STUN 查询服务可见网络地址，直连成功后会话和文件在两端传输。部分运营商、NAT 和防火墙会阻止直连。 |
+| 直连不稳定，或外出时无法操作电脑 | [可选自建 HTTPS 中继](docs/relay.md) | 需预先在自己的 Linux 服务器部署。电脑主动建立 WSS 连接，手机核对域名并授权。两段分别加密，中继可以读取转发内容。 |
 
-**二维码和配对链接能授予电脑操作权限。** 请勿分享、公开截图或将 8787、8788 端口直接暴露到公网。[完整安装步骤与故障排查](docs/guide.md)
+自动模式优先局域网，其次尝试可用的 WebRTC。**中继默认关闭**，启用后可协助协商，也能在直连失败时转发数据。切换网络后可能要重新交换双向码。电脑须保持开机、联网并运行桥接。模型 API 中转负责电脑访问模型，与手机和电脑之间的网络中继用途不同。
 
-## 手机上能做什么
+**部署中继**　双击包内的 `relay-setup.cmd`，选 1，按提示填写自己的服务器和域名。导入生成的配置后重新配对。[Windows 部署助手](https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/CodexRemote-Relay-v1.9.0.zip) · [Linux 单文件脚本](https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/CodexRemote-Relay-v1.9.0.sh) · [图文教程](docs/relay.md) · [离线教程](https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/CodexRemote-Relay-Guide-v1.9.0.html)
 
-| 想做的事 | 在手机上怎么操作 |
-| --- | --- |
-| 接着电脑上的工作 | 从左侧栏按标题或项目名查找会话。长按可重命名、归档或取消归档。归档会话只读，归档状态双向同步。 |
-| 给不同对话选模型 | 点顶部模型区域，用滑条选择思考强度，确认「当前对话」或「新对话的默认设置」再同步。电脑端的修改也会同步回来。 |
-| 跟踪长任务 | 查看增量回复、命令和工具进度，跳回最新消息。回答可复制、引用、分享或用系统语音朗读。 |
-| 发文件或语音 | 输入框左边的「＋」支持拍照、多选照片和文件。语音转文字后可继续编辑。草稿和附件按对话分开。 |
-| 拿到交付文件 | 在「最终产物」卡片直接下载本轮文件。资料库可按图片、文档和产物筛选，支持图片和文本预览。 |
-| 调用电脑上的工具 | 从「更多」查看插件、技能和 MCP 服务，搜索工具、读说明，点「加入草稿」后补充任务。联网搜索也可以加入请求。 |
-| 调整常用入口 | 长按「更多」里的工具可固定到底栏，最多两个。设置支持浅色、深色、跟随系统、自定义称呼及工作区。 |
+## 实时看进度，也能拿到文件
 
-**工具的执行条件**　加入草稿后由你确认发送。能否执行取决于电脑端启用的插件、服务、账号授权和网络权限。发送真实任务会使用电脑端配置的模型服务额度。
+- **电脑发起的任务**　打开对应会话后，桥接只读跟踪已保存的新进度。**手机发起的任务**　电脑收到新增内容就推送，前台消息流停顿时按进度补收，跳过重复内容。断线后先查任务状态，避免重复提交。
+- **会话和模型**　按项目或标题搜索，重命名、归档和取消归档。每条会话独立选择模型与思考强度，和归档状态一起双向同步。归档与电脑占用的会话只读。
+- **输入和阅读**　草稿、附件按会话分开。支持拍照、多选文件、系统语音输入、复制、引用、分享和朗读。支持深色、浅色和跟随系统，常用入口可固定到底栏。
+- **资料库和产物**　按图片、文档和产物筛选，预览图片和文本，从当前回合的产物卡片下载文件。
+- **插件、技能和 MCP**　搜索电脑已有的工具，查看说明，加入草稿后由你确认发送。联网搜索也可加入请求。实际执行依赖电脑端的配置、授权和网络。
 
-## 功能对应的源码
+<table><tr><td width="33%"><img src="docs/images/chat.png" alt="对话与本轮产物"></td><td width="33%"><img src="docs/images/tools.png" alt="搜索电脑端工具"></td><td width="33%"><img src="docs/images/library.png" alt="资料库筛选"></td></tr><tr><td align="center">对话与本轮产物</td><td align="center">查找电脑端工具</td><td align="center">资料库与预览</td></tr></table>
 
-| 功能 | 主要实现 |
-| --- | --- |
-| 原生聊天、主题、模型滑条和流式显示 | [MainActivity.java](android/java/com/xiaoyu/codexmobile/MainActivity.java) · [系统栏](android/java/com/xiaoyu/codexmobile/SystemBars.java) |
-| 独立模型、思考强度、双向归档 | [会话存储](lib/thread-store.js) · [桥接与 SSE](server.js) |
-| 电脑启动、局域网与历史隧道代码 | [Skill 启动器](skills/codex-mobile/start.cjs) · [地址配置](lib/config.js) · [旧版隧道脚本（当前不可用）](remote-tunnel.ps1) |
-| 扫码、粘贴和相册识码 | [电脑配对页](pair.html) · [手机配对页](android/java/com/xiaoyu/codexmobile/PairingActivity.java) · [识码](android/java/com/xiaoyu/codexmobile/PairingQr.java) |
-| 附件与预览 | [文件读取](android/java/com/xiaoyu/codexmobile/FileContent.java) · [拍照临时文件](android/java/com/xiaoyu/codexmobile/CaptureProvider.java) |
-| 透明云朵图标 | [启动图标](android/res/mipmap-xxxhdpi/ic_launcher.png) · [云朵原图](codex-cloud.png) |
+雷电 Android 14 隔离测试中，三轮共 171 次画面更新，最长 560 毫秒。计时从电脑端已有可读内容开始，包含手机绘制和回执。测试使用虚构数据及本机网络，不代表真实模型首字时间或公网时延。[实测数据和复现方法](docs/release-1.9.0.md)
 
-## 下载与帮助
+## 使用边界与源码
 
-- [中文图文教程](docs/guide.md)涵盖从安装、配对到下载第一个文件的完整流程。[免扫码说明](docs/pairing.md)适用于没有相机的手机或模拟器。
-- [完整发布页](https://github.com/1720491553-web/codex-mobile/releases/tag/v1.8.0)提供 APK、内含桥接的 Skill 和[独立桥接包](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/CodexRemote-Bridge-v1.8.0.zip)。后者供已有部署流程的用户选用，电脑端二选一即可。[阅读 SKILL.md](skills/codex-mobile/SKILL.md)
-- [SHA256 校验清单](https://github.com/1720491553-web/codex-mobile/releases/download/v1.8.0/SHA256SUMS.txt)可核对下载文件。安装包名为 `com.xiaoyu.codexmobile`，版本号为 11。
-- [构建、测试与源码目录](docs/build.md)列出依赖、编译命令、隔离测试和签名说明。
+配对能授予手机读写工作区和操作电脑会话的能力。请只连接可信设备，选用专门的工作区并保留备份。勿公开配对码、配置和日志，勿将桥接或管理端口直接暴露到公网。丢失手机时在电脑配对页撤销设备。
 
-## 使用前请了解
+[Android 原生界面](android/java/com/xiaoyu/codexmobile/MainActivity.java) · [电脑桥接](server.js) · [同步机制](desktop/connection/desktop-follow.js) · [构建](docs/build.md) · [隔离测试](tests/README.md) · [SHA256](https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/SHA256SUMS.txt)
 
-桥接服务有权查看会话、读取项目文件、写入工作区并更新本机 Codex 的会话数据库和默认设置。建议使用单独的工作区，备份重要项目及本机配置，避免把私人目录设为工作区。桌面端数据格式变化可能影响同步。请勿对公网直接开放 8787 或 8788 端口。
-
-本项目自有代码采用 [MIT 许可证](LICENSE)，可商用、修改和分发，请保留版权及许可声明。[第三方组件与许可](THIRD_PARTY_NOTICES.md)另列。
+独立社区项目，与 OpenAI 无官方隶属关系。v1.9.0 起自有源码公开，采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)，包含对特定主体的许可限制。已发布的 [v1.8.0 保留 MIT](licenses/v1.8.0-MIT.txt)。[第三方组件](THIRD_PARTY_NOTICES.md)各自遵循原许可。

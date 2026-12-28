@@ -298,17 +298,17 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
                 url = new JSONObject(text).optString("url", text);
             } catch (Exception ignored) {}
         }
-        PairingLink link = PairingLink.parse(url);
+        String link = PairingCode.normalize(url);
         if (link != null) {
             finished = true;
             releaseCamera();
             Intent out = new Intent();
-            out.putExtra(PairingActivity.URL_EXTRA, link.savedUrl());
+            out.putExtra(PairingActivity.URL_EXTRA, link);
             setResult(RESULT_OK, out);
             finish();
         } else if (SystemClock.elapsedRealtime() - lastInvalidTime >= 3000) {
             lastInvalidTime = SystemClock.elapsedRealtime();
-            Toast.makeText(this, "未识别到配对链接，可返回后粘贴链接", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "未识别到有效连接码，可返回后粘贴连接码", Toast.LENGTH_SHORT).show();
         }
     }
 

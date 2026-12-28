@@ -3,114 +3,59 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Codex 远程 · 扫码连接</title>
+<title>一次性连接码 · Codex 远程 v1.9.0</title>
 <style>
-:root{--bg:#212121;--bg2:#171717;--card:#2a2a2a;--line:rgba(255,255,255,.09);--line2:rgba(255,255,255,.16);--tx:#ececec;--tx2:#c2c2c2;--tx3:#8e8e8e;--acc:#10a37f;--acc2:#19c37d}
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:var(--bg);color:var(--tx);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:42px 20px 60px}
-.logo{width:76px;height:76px;display:grid;place-items:center;background:transparent}
-.logo img{width:76px;height:76px;display:block;filter:drop-shadow(0 6px 18px rgba(0,0,0,.4))}
-h1{margin:18px 0 5px;font-size:23px;font-weight:650;letter-spacing:.2px}
-.tag{color:var(--tx3);font-size:13px;margin-bottom:8px}
-.sub{color:var(--tx2);font-size:13.5px;margin:0 0 24px;text-align:center;line-height:1.7}
-.card{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:20px;box-shadow:0 24px 70px rgba(0,0,0,.38);display:flex;flex-direction:column;align-items:center;gap:14px;width:100%;max-width:480px}
-.qrbox{background:#fff;border-radius:18px;padding:10px;line-height:0}
-.qrbox svg{display:block;width:min(60vw,320px);height:min(60vw,320px)}
-.steps{display:flex;flex-direction:column;gap:9px;margin-top:4px;width:100%;max-width:410px}
-.step{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--tx2);line-height:1.5}
-.num{width:22px;height:22px;border-radius:50%;background:#3a3a3a;color:#f0f0f0;font-size:11.5px;font-weight:700;display:grid;place-items:center;flex:none}
-.urlrow{display:flex;gap:8px;width:100%;max-width:410px;align-items:center;margin-top:4px}
-.url{flex:1;min-width:0;font-family:Consolas,monospace;font-size:11px;color:var(--tx2);background:#1b1b1b;border:1px solid var(--line);border-radius:999px;padding:10px 13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.copy{border:none;background:#ececec;color:#171717;border-radius:999px;padding:10px 16px;font-size:12.5px;font-weight:650;cursor:pointer;flex:none}
-.ips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:2px}
-.ipbtn{border:1px solid var(--line);background:#1f1f1f;color:var(--tx2);border-radius:999px;padding:6px 11px;font-size:11.5px;font-family:Consolas,monospace;cursor:pointer}
-.ipbtn.on{border-color:rgba(25,195,125,.55);color:#8fe9cb;background:rgba(16,163,127,.14)}
-.status{display:inline-flex;align-items:center;gap:7px;margin-top:16px;font-size:12px;color:var(--tx2);background:#2a2a2a;border:1px solid var(--line);border-radius:999px;padding:7px 14px}
-.dot{width:7px;height:7px;border-radius:50%;background:#fbbf24}
-.dot.ok{background:var(--acc2);box-shadow:0 0 8px rgba(25,195,125,.65)}
-.dot.bad{background:#f87171}
-.hint{color:#777;font-size:11.5px;margin-top:16px;text-align:center;line-height:1.7;max-width:430px}
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--ink:#17191f;--dim:#5d636f;--line:#e1e4e8;--accent:#126652;--tint:#e5f6ef;--warn:#975005;--soft:#f1f3f5}
+@media(prefers-color-scheme:dark){:root{--bg:#171819;--card:#232527;--ink:#f4f5f7;--dim:#b8bec6;--line:#3c3f43;--accent:#89e5c9;--tint:#164335;--warn:#ffbf86;--soft:#303336}}
+*{box-sizing:border-box}a{color:var(--accent)}ol{padding-left:22px}li+li{margin-top:5px}aside details>*+*{margin-top:12px}#relayStatus{overflow-wrap:anywhere;font-weight:600}#relayStatus.ready{color:var(--accent)}#relayTip{display:block;overflow-wrap:anywhere;margin-top:6px}body{margin:auto;max-width:990px;padding:32px 22px 64px;background:var(--bg);color:var(--ink);font:15px/1.65 system-ui,'Microsoft YaHei',sans-serif}
+header,nav,.row,.device,.buttons,label{display:flex;align-items:center;gap:10px}header{margin:0 0 24px;flex-wrap:wrap}header img{height:48px;width:48px}h1,h2,p{margin:0}h1{font-size:21px}h2{font-size:18px}p,small,time{color:var(--dim)}small,time{font-size:13px}#status{margin-left:auto;font-size:13px;display:inline-flex;align-items:center;gap:7px}#status:before{content:'';width:8px;height:8px;border-radius:50%;background:var(--warn)}#status.ready:before{background:#19b487}
+main{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}section,aside{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:24px;min-width:0}section>*,aside>*,#returnBox>*,#network>*{margin-bottom:14px}section>:last-child,aside>:last-child{margin-bottom:0}aside{margin-top:18px}.buttons{flex-wrap:wrap;justify-content:center}button,select,textarea{font:inherit;color:inherit;outline-offset:4px}button,select{border:1px solid var(--line);border-radius:99px;background:var(--card);padding:9px 17px;cursor:pointer;font-weight:550;font-size:14px}button:hover{background:var(--soft)}button:disabled{opacity:.48;cursor:default}button.primary{background:var(--ink);color:var(--card);border-color:transparent}nav{padding:4px;background:var(--soft);border-radius:28px;gap:0}nav button{flex:1;background:none;border:0;color:var(--dim)}nav [aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 1px 4px #0001}select{width:100%;border-radius:12px}input{accent-color:#138363;width:16px;height:16px;flex:none}label{cursor:pointer}textarea{width:100%;resize:vertical;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--soft);font-size:14px}#qrbox{display:grid;place-items:center;width:100%;max-width:408px;aspect-ratio:1;margin:0 auto 12px;border-radius:18px;background:var(--soft);overflow:hidden;color:var(--dim)}#qrbox svg{width:100%;height:auto;display:block;shape-rendering:crispEdges}#expiry,#note,#copyNote{text-align:center;font-size:13px}.warning{color:var(--warn)}#note:not(:empty){padding:10px 12px;background:var(--tint);color:var(--accent);border-radius:14px}#note.warning{background:var(--soft);color:var(--warn)}#network,#returnBox{border-top:1px solid var(--line);padding-top:16px}video{width:100%;border-radius:12px}#devices{font-size:14px;color:var(--dim)}.device{justify-content:space-between;padding-top:14px;flex-wrap:wrap}.device+ .device{border-top:1px solid var(--line);margin-top:12px}.device button{padding:6px 14px}summary{cursor:pointer;font-size:14px;color:var(--dim)}details[open] summary{margin-bottom:12px}[hidden]{display:none!important}
+@media(max-width:740px){body{padding:22px 14px}section,aside{padding:18px;border-radius:20px}main{grid-template-columns:1fr;gap:12px}header{margin-bottom:16px}#qrbox{max-width:370px}#status{font-size:12px}nav button{padding-inline:7px}}
 </style>
-</head>
-<body>
-<div class="logo"><img src="/codex-icon.png" alt="Codex"></div>
-<h1>Codex 远程</h1>
-<div class="tag">实时处理输出</div>
-<p class="sub" id="subTip">用手机上的 <b>Codex 远程 App</b> 扫下方二维码<br>手机和这台电脑连在同一个 Wi-Fi 时延迟最低</p>
-<div class="card">
-  <div class="qrbox" id="qrbox"></div>
-  <div class="steps">
-    <div class="step"><span class="num">1</span>手机打开「Codex 远程」App</div>
-    <div class="step"><span class="num">2</span>点下方「复制链接」，在 App 里点「粘贴配对链接」</div>
-    <div class="step"><span class="num">3</span>核对电脑地址，点「连接电脑」。也可以直接扫码。</div>
-  </div>
-  <div class="ips" id="ips"></div>
-  <div class="urlrow"><div class="url" id="urlText">加载中…</div><button class="copy" id="btnCopy" disabled>复制链接</button></div>
-  <div id="copyNote" role="status" style="font-size:12px;color:var(--tx2);text-align:center">链接和二维码可以控制电脑，请勿分享。</div>
+</head><body>
+<header><img src="/codex-icon.png" alt=""><h1>Codex 远程 <small>v1.9.0 · 一次性连接码</small></h1><span id="status" role="status">正在检查电脑</span></header>
+<main>
+<section>
+<h2>连接安卓手机</h2>
+<nav aria-label="选择连接方式"><button id="lan" aria-pressed="true">同一局域网</button><button id="p2p" aria-pressed="false">跨网直连</button></nav>
+<p id="guide">手机和电脑接入同一网络，用手机上的「Codex 远程」扫描右侧二维码，也可以复制连接码。</p>
+<div id="network">
+<label for="ip">电脑网卡</label><select id="ip" aria-label="电脑网卡"></select>
+<div id="stunRow" hidden><label><input id="stun" type="checkbox" checked>使用 STUN 查询公网映射</label><small>STUN 服务会看到网络地址，不接收会话和文件。关闭后可能无法跨网直连。</small></div>
+<details id="relayOptions"><summary>可选的 HTTPS 中继</summary><label><input type="checkbox" id="relay" disabled>允许在手机上配置中继</label><small class="warning" id="relayTip">未配置中继。默认只用直连。</small></details>
 </div>
-<div class="status"><span class="dot" id="stDot"></span><span id="stText">正在检查桥接服务…</span></div>
-<div class="hint">也可以直接用手机浏览器打开上方链接。<br>电脑上的 Codex 需要保持登录与运行，手机才能收到结果。</div>
-<script src="/qrcode.js"></script>
-<script>
-(function(){
-  var token = new URLSearchParams(location.search).get('t') || '';
-  var info = null, curIp = '', curMode = 'lan';
-  function render(){
-    if(!info) return;
-    if(curMode === 'remote' && !info.remote) curMode = 'lan';
-    var url = curMode === 'remote'
-      ? info.remote + '/?t=' + info.token
-      : 'http://' + curIp + ':' + info.port + '/?t=' + info.token;
-    document.getElementById('urlText').textContent = url.split('?')[0] + '?t=••••••';
-    document.getElementById('btnCopy').disabled = false;
-    currentUrl = url;
-    var qr = qrcode(0, 'M'); qr.addData(url); qr.make();
-    document.getElementById('qrbox').innerHTML = qr.createSvgTag({ cellSize: 8, margin: 32, scalable: true });
-    var html = info.ips.map(function(x){
-      return '<button class="ipbtn ' + (curMode==='lan' && x.address===curIp?'on':'') + '" data-ip="' + x.address + '">' + x.name + ' · ' + x.address + '</button>';
-    }).join('');
-    if(info.remote){ html = '<button class="ipbtn ' + (curMode==='remote'?'on':'') + '" data-mode="remote">🌐 远程隧道 · 跨局域网</button>' + html; }
-    document.getElementById('ips').innerHTML = html;
-    var sub = document.getElementById('subTip');
-    if(sub) sub.innerHTML = curMode === 'remote'
-      ? '已开启<b>远程隧道</b>：手机用 4G/5G 或任意 Wi-Fi 都能连<br>不需要公网 IP，扫码即用'
-      : '手机可以直接扫码，模拟器推荐复制配对链接<br>手机和电脑连接同一 Wi-Fi 时延迟最低';
-  }
-  function refresh(){
-    fetch('/pair-info' + (token ? ('?t=' + encodeURIComponent(token)) : '')).then(function(r){ return r.json(); }).then(function(j){
-      if(!j.ok) throw new Error('bad');
-      info = j;
-      if(!curIp){ curIp = (j.ips[0] && j.ips[0].address) || '127.0.0.1'; }
-      render();
-      var dot = document.getElementById('stDot'), st = document.getElementById('stText');
-      if(j.ready){ dot.className='dot ok'; st.textContent='桥接服务运行中 · 等待手机连接'; }
-      else { dot.className='dot'; st.textContent='桥接服务启动中…'; }
-    }).catch(function(){ currentUrl = ''; document.getElementById('btnCopy').disabled=true; document.getElementById('qrbox').replaceChildren(); document.getElementById('stDot').className='dot bad'; document.getElementById('stText').textContent='无法读取桥接信息，请刷新页面'; });
-  }
-  document.getElementById('ips').addEventListener('click', function(e){
-    var rm = e.target.closest('[data-mode="remote"]'); if(rm){ curMode = 'remote'; render(); return; }
-    var b = e.target.closest('[data-ip]'); if(!b) return; curMode = 'lan'; curIp = b.getAttribute('data-ip'); render();
-  });
-  var currentUrl = '', copyTimer;
-  document.getElementById('btnCopy').addEventListener('click', async function(){
-    var t = currentUrl, button = this, note = document.getElementById('copyNote');
-    if (!t) return;
-    var copied = false;
-    try { await navigator.clipboard.writeText(t); copied = true; } catch (e) {
-      var area = document.createElement('textarea');
-      area.value = t; area.readOnly = true;
-      area.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
-      document.body.appendChild(area); area.select();
-      try { copied = document.execCommand('copy'); } catch (ignored) {}
-      area.remove(); button.focus();
-    }
-    clearTimeout(copyTimer);
-    button.textContent = copied ? '已复制' : '重新复制';
-    note.textContent = copied ? '请在 App 点「粘贴配对链接」，也可以按 Ctrl+V。' : '复制失败，请允许浏览器使用剪贴板，或在 App 中选择二维码截图。';
-    copyTimer = setTimeout(function(){ button.textContent = '复制链接'; note.textContent = '链接和二维码可以控制电脑，请勿分享。'; }, 4500);
-  });
-  refresh(); setInterval(refresh, 4000);
-})();
-</script>
-</body>
-</html>
+<div id="returnBox" hidden>
+<h2>接受手机回传码</h2>
+<textarea id="answer" rows="2" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="在这里粘贴手机回传码" aria-label="手机回传码"></textarea>
+<div class="buttons"><button id="apply" class="primary">确认回传</button><button id="photo">识别图片</button><button id="camera">扫码</button></div>
+<input type="file" id="file" accept="image/*" hidden><video id="video" muted playsinline hidden></video>
+</div>
+<p id="note" role="status"></p>
+<small>连接码只交给自己的设备。其他人拿到有效连接码后也可能操作这台电脑。</small>
+</section>
+<section>
+<div id="qrbox" aria-label="一次性连接二维码">正在准备连接码…</div>
+<p id="expiry">一次有效，10 分钟后过期</p>
+<div class="buttons"><button class="primary" id="copy" disabled>复制连接码</button><button id="renew">重新生成</button><button id="cancel" disabled>作废</button></div>
+<p id="copyNote" role="status">请勿分享二维码或连接码</p>
+</section>
+</main>
+<aside>
+<details id="relaySetup"><summary>自建服务器中继 · 默认关闭</summary>
+<h2>连接自己的中继服务器</h2>
+<p>直连不稳定时，可让手机通过自己的服务器访问这台电脑。只在同一个 Wi-Fi 使用时可以跳过。</p>
+<ol>
+<li>双击 Skill 内的 <code>relay-setup.cmd</code>，选 1，按提示部署并下载 <code>relay-config.json</code>。<a href="/relay-guide" target="_blank" rel="noopener noreferrer">打开中文部署教程</a></li>
+<li>点「导入配置并连接」，确认域名。等下方显示「中继已连接」。</li>
+<li>点「生成含中继的连接码」。手机扫码后核对域名并勾选允许中继，也可在「连接设置」里稍后开启。</li>
+</ol>
+<p class="warning">启用后，电脑会主动连接中继。中继能看到经过它的会话、文件和命令结果。请只使用自己管理或信任的服务器。</p>
+<label><input type="checkbox" id="rememberRelay">下次启动时自动连接这台中继</label>
+<p id="relayStatus" role="status">未启用中继</p>
+<div class="row" style="flex-wrap:wrap"><button id="connectRelay">导入配置并连接</button><button class="primary" id="relayCode" disabled>生成含中继的连接码</button><button id="disconnectRelay" disabled>断开并忘记</button><input type="file" id="relayFile" accept=".json,application/json" hidden></div>
+<small>只导入本项目脚本生成的配置。这里无需填写模型 API Key。首次检查时，手机可在「连接设置 → 连接策略」选择「仅中继」。</small>
+</details>
+</aside>
+<aside><h2>已配对的手机</h2><p>可在手机「连接设置」里核对设备编号。撤销后，手机需要重新配对。</p><div id="devices"></div></aside>
+<script src="/qrcode.js"></script><script src="/jsQR.js"></script><script src="/pairing-ui.js"></script>
+</body></html>

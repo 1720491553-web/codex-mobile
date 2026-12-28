@@ -57,3 +57,13 @@ test('plugins, skills and MCP tools are listed with descriptions without running
   assert.equal(result.mcp[0].tools[0].description, '读取示例');
   assert.deepEqual(f.calls.sort(), ['mcpServerStatus/list', 'plugin/list', 'skills/list']);
 });
+
+test('private deployment files stay out of the library and previous workspace keys expire',async t=>{
+  const f=await setup(t),path=require('node:path');
+  const names=['relay-config.json','relay-client.json','paired-devices.json','task-index.json','local.jks','.env.local','config.dpapi'];
+  for(const n of [...names,'notes.txt'])fs.writeFileSync(path.join(f.cwd,n),'fixture');
+  const list=await f.api('library?refresh=1');assert.ok(!list.items.some(x=>names.includes(x.name)));
+  const key=list.items.find(x=>x.name==='notes.txt').key;
+  await f.api('settings',{cwd:f.other});
+  assert.equal((await f.call('library/file?key='+encodeURIComponent(key))).status,404);
+});

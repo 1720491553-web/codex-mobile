@@ -24,6 +24,14 @@ import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.CheckBox;
+import android.widget.ImageView;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.os.SystemClock;
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.common.BitMatrix;
+import com.google.zxing.qrcode.QRCodeWriter;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -39,7 +47,15 @@ import java.util.concurrent.Executors;
 
 /** Native, non-exported pairing screen. The existing connection remains live until validation succeeds. */
 public final class PairingActivity extends Activity {
-    static final String URL_EXTRA = "url", PASTE_EXTRA = "paste";
+    static final String URL_EXTRA = "url", PASTE_EXTRA = "paste", PROFILE_EXTRA = "profile", RELAY_EXTRA = "relay", NETWORK_EXTRA = "network";
+    private CheckBox relayConsent;
+    private ScrollView scroll;
+    private LinearLayout layout, reply;
+    private TextView replyNote;
+    private volatile WebRtcTransport pendingPeer;
+    private volatile boolean cancelled;
+    private String replyText = "";
+    private Bitmap replyBitmap;
     private static final int IMAGE = 10, MATCH = -1, WRAP = -2;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private volatile HttpURLConnection pending;
@@ -64,10 +80,10 @@ public final class PairingActivity extends Activity {
         error = dark ? 0xFFFF9B93 : 0xFFB42318;
         SystemBars.apply(getWindow(), dark, bg, bg);
 
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         scroll.setBackgroundColor(bg);
         scroll.setFillViewport(true);
-        LinearLayout layout = new LinearLayout(this);
+        layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         int inset = Math.max(dp(22), (getResources().getDisplayMetrics().widthPixels - dp(490)) / 2);
         layout.setPadding(inset, dp(8), inset, dp(30));
@@ -77,16 +93,17 @@ public final class PairingActivity extends Activity {
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(v -> finish());
         layout.addView(back, new LinearLayout.LayoutParams(WRAP, dp(48)));
-        layout.addView(label("用链接连接电脑", 24, text, true), row(22));
-        layout.addView(label("在电脑配对页点「复制链接」，再将完整链接粘贴到这里。", 15, muted, false), row(10));
+        layout.addView(label("连接电脑", 24, text, true), row(22));
+        layout.addView(label("在电脑端运行 start.cmd，看到「电脑已就绪」后点「复制连接码」。也可从图片识别二维码。", 15, muted, false), row(10));
         LinearLayout entry = new LinearLayout(this);
         entry.setGravity(Gravity.CENTER_VERTICAL);
         entry.setBackground(round(surface, 18, stroke));
         entry.setPadding(dp(14), dp(3), dp(4), dp(3));
         field = new EditText(this);
         field.setBackground(null);
-        field.setHint("配对链接");
-        field.setContentDescription("配对链接");
+        field.setHint("连接码或配对链接");
+        field.setContentDescription("连接码或配对链接");
+        field.setSaveEnabled(false);
         field.setSingleLine(true);
         field.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         field.setTextColor(text);
@@ -109,6 +126,11 @@ public final class PairingActivity extends Activity {
         status = label("", 13, muted, false);
         status.setMinHeight(dp(42));
         layout.addView(status, row(8));
+        relayConsent = new CheckBox(this);
+        relayConsent.setTextColor(text); relayConsent.setTextSize(14); relayConsent.setVisibility(View.GONE);
+        relayConsent.setSaveEnabled(false);
+        relayConsent.setOnCheckedChangeListener((v, checked) -> updateTarget());
+        layout.addView(relayConsent, row(8));
         connect = label("连接电脑", 16, bg, true);
         connect.setGravity(Gravity.CENTER);
         connect.setMinHeight(dp(52));
@@ -121,19 +143,36 @@ public final class PairingActivity extends Activity {
         photo.setBackground(round(bg, 25, stroke));
         photo.setOnClickListener(v -> pickScreenshot());
         layout.addView(photo, row(12));
-        layout.addView(label("链接和二维码可以控制电脑。只使用自己电脑生成的配对信息，不要转发。", 13, muted, false), row(20));
+        reply = new LinearLayout(this); reply.setOrientation(LinearLayout.VERTICAL); reply.setGravity(Gravity.CENTER_HORIZONTAL);
+        reply.setVisibility(View.GONE); layout.addView(reply, row(12));
+        layout.addView(label("只使用自己电脑生成的连接码。请勿转发配对信息或将它交给在线识码服务。", 13, muted, false), row(20));
+        TextView help = label("电脑上如何获取连接码？", 14, text, true);
+        help.setGravity(Gravity.CENTER); help.setMinHeight(dp(48));
+        help.setOnClickListener(v -> showComputerHelp(this, dark));
+        layout.addView(help, row(8));
         setContentView(scroll);
         field.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) { updateTarget(); }
+            @Override public void afterTextChanged(Editable s) { relayConsent.setChecked(false); updateTarget(); }
         });
         updateTarget();
         String scanned = getIntent().getStringExtra(URL_EXTRA);
         if (scanned != null) {
             fill(scanned);
-            if (candidate() != null) verify();
+            // Let the owner review the address and any third-party options even after scanning.
         } else pasteOnFocus = saved == null && getIntent().getBooleanExtra(PASTE_EXTRA, false);
+    }
+
+    static void showComputerHelp(Activity owner, boolean dark) {
+        String text = "1. 在电脑解压 v1.9.0 的完整 Skill 或 Windows 插件包。单独的 SKILL.md 不能生成连接码。\n\n"
+                + "2. 双击 start.cmd，保留窗口。若旧桥接还在工作，请使用 start-parallel.cmd，保留原有配对。\n\n"
+                + "3. 电脑浏览器会打开配对页。确认顶部有「v1.9.0 · 一次性连接码」，等电脑就绪后扫码或复制连接码。\n\n"
+                + "4. 同一网络选「同一局域网」。使用移动网络时可选「跨网直连」，再把手机回传码交给电脑。\n\n"
+                + "连接码一次有效，最长 10 分钟。请勿发送给其他人。";
+        int theme = dark ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert;
+        new android.app.AlertDialog.Builder(owner, theme).setTitle("在电脑上获取连接码")
+                .setMessage(text).setPositiveButton("知道了", null).show();
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
@@ -169,13 +208,31 @@ public final class PairingActivity extends Activity {
         status.setText(value);
     }
     private PairingLink candidate() { return PairingLink.parse(field.getText().toString()); }
+    private PairingCode invitation() {
+        String raw = field.getText().toString().trim();
+        if (!raw.startsWith("CR2.")) return null;
+        try { return PairingCode.parse(raw); } catch (Exception e) { return null; }
+    }
     private void updateTarget() {
-        PairingLink link = candidate();
-        connect.setEnabled(!busy && link != null);
+        PairingLink link = candidate(); PairingCode ticket = invitation();
+        boolean legacyRemote = link != null && link.origin.startsWith("https://");
+        boolean allow = ticket != null && !ticket.relay.isEmpty() && ticket.sdp.isEmpty();
+        relayConsent.setVisibility(allow ? View.VISIBLE : View.GONE);
+        if (allow) relayConsent.setText("通过 " + ticket.relay + " 配对并允许中继。中继可读取或记录会话、命令和文件。仅信任此服务器时勾选。");
+        boolean needs = legacyRemote || ticket != null && ticket.lan.isEmpty() && ticket.sdp.isEmpty();
+        connect.setEnabled(!busy && (link != null || ticket != null) && !legacyRemote && (!needs || relayConsent.isChecked()));
         connect.setAlpha(connect.isEnabled() ? 1f : 0.48f);
-        if (link != null) note("将连接到 " + link.origin, false);
+        if (busy) return;
+        connect.setText(ticket != null && !ticket.sdp.isEmpty() ? "生成手机回传码" : "连接电脑");
+        if (ticket != null) {
+            if (!ticket.sdp.isEmpty()) note("跨网直连 · 需把手机回传码交给电脑。" + (ticket.stun.isEmpty() ? "未使用 STUN。" : "将向 STUN 服务查询地址映射，服务可见网络地址。") + (ticket.relay.isEmpty()?"":" 中继默认关闭。"), false);
+            else note(relayConsent.isChecked() ? "已选择通过 HTTPS 中继配对" : ticket.lan.isEmpty()?"此连接码只提供中继地址，请先核对。":"局域网 · " + ticket.lan, false);
+        } else if (legacyRemote) note("这是旧版跨网链接。请在电脑上双击新版 start.cmd。旧桥接仍在运行时，用 start-parallel.cmd 打开新配对页，再复制一次性连接码。", true);
+        else if (link != null) note("旧版配对 · " + link.origin + "。请核对地址，仅在可信网络使用。", false);
         else if (field.length() == 0) note("也可以长按输入框粘贴，或使用 Ctrl+V。", false);
-        else note("链接不完整。请用电脑配对页里的复制按钮，不要复制浏览器地址栏。", true);
+        else if (field.getText().toString().trim().startsWith("CR2.")) {
+            try { PairingCode.parse(field.getText().toString().trim()); } catch (java.io.IOException e) { note(e.getMessage(), true); }
+        } else note("配对信息不完整，请从电脑配对页复制连接码。", true);
     }
     private void fill(String raw) {
         field.setText(raw.trim());
@@ -187,42 +244,129 @@ public final class PairingActivity extends Activity {
             ClipData clip = cm == null ? null : cm.getPrimaryClip();
             if (clip != null && clip.getItemCount() > 0) {
                 CharSequence content = clip.getItemAt(0).getText();
-                if (content != null && PairingLink.parse(content.toString()) != null) {
+                if (content != null && PairingCode.normalize(content.toString()) != null) {
                     fill(content.toString()); return;
                 }
             }
         } catch (RuntimeException ignored) { /* Some devices limit clipboard access. */ }
-        note("没有读到配对链接。请重新复制，再长按输入框粘贴或按 Ctrl+V。", true);
+        note("没有读到有效连接码。请重新复制，再长按输入框粘贴或按 Ctrl+V。", true);
         field.requestFocus();
     }
     private void working(boolean value) {
         busy = value;
-        field.setEnabled(!value); paste.setEnabled(!value); photo.setEnabled(!value);
+        relayConsent.setEnabled(!value); field.setEnabled(!value); paste.setEnabled(!value); photo.setEnabled(!value);
         connect.setText(value ? "请稍候…" : "连接电脑");
         updateTarget();
     }
 
     private void verify() {
-        final PairingLink link = candidate();
-        if (busy || link == null) return;
+        final PairingLink link = candidate(); final PairingCode code = invitation();
+        if (busy || !connect.isEnabled() || link == null && code == null) return;
+        if (code != null) { verifyCode(code); return; }
+        if (link==null || !link.origin.startsWith("http://") || !PairingCode.localIp(java.net.URI.create(link.origin).getHost())) {
+            note("旧版链接仅支持可信局域网地址，请重新配对。",true); return;
+        }
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field.getWindowToken(), 0);
         working(true);
         note("正在验证 " + link.origin, false);
         io.execute(() -> {
-            String problem = verifyLink(link);
+            NetworkMonitor.Snapshot snapshot;
+            try(NetworkMonitor monitor=new NetworkMonitor(this,link.origin,()->{})){snapshot=monitor.read();}
+            String problem = verifyLink(link,snapshot);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (problem != null) { working(false); note(problem, true); return; }
-                setResult(RESULT_OK, new Intent().putExtra(URL_EXTRA, link.savedUrl()));
+                setResult(RESULT_OK, new Intent().putExtra(URL_EXTRA, link.savedUrl()).putExtra(NETWORK_EXTRA,snapshot.networkId));
                 finish();
             });
         });
     }
 
-    private String verifyLink(PairingLink link) {
+    private void verifyCode(PairingCode code) {
+        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field.getWindowToken(), 0);
+        final boolean relay = code.sdp.isEmpty() && !code.relay.isEmpty() && relayConsent.isChecked();
+        working(true); note(code.sdp.isEmpty() ? "正在验证电脑身份…" : "正在准备 WebRTC 直连…", false);
+        io.execute(() -> {
+            WebRtcTransport rtc = null;
+            try {
+                DeviceProfile profile;
+                if (code.sdp.isEmpty()) {
+                    Network net = ((ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE)).getActiveNetwork();
+                    if (cancelled) return;
+                    if (net==null)throw new java.io.IOException("网络不可用");
+                    profile = HttpTransport.pair(code, net, relay);
+                } else {
+                    rtc = new WebRtcTransport(); pendingPeer = rtc;
+                    if (cancelled) { rtc.close(); return; }
+                    String answer = rtc.prepare(this, code, null, SystemClock.elapsedRealtime() + 10000);
+                    Bitmap bitmap = makeQr(answer);
+                    runOnUiThread(() -> displayAnswer(answer, bitmap));
+                    profile = rtc.awaitPair(Math.min(600000, code.expires - System.currentTimeMillis()));
+                }
+                final String encoded = profile.encode(); final WebRtcTransport ready = rtc;
+                runOnUiThread(() -> {
+                    if (cancelled || isDestroyed() || isFinishing()) { if (ready != null) ready.close(); return; }
+                    if (ready != null) { pendingPeer=null; ConnectionManager.handoff(profile,ready); }
+                    setResult(RESULT_OK,new Intent().putExtra(PROFILE_EXTRA,encoded).putExtra(RELAY_EXTRA,relay)); finish();
+                });
+            } catch (Exception | LinkageError e) {
+                if (rtc != null) rtc.close(); pendingPeer=null;
+                String hint = e instanceof LinkageError ? "手机缺少匹配的 WebRTC 组件，请安装通用 APK。" :
+                    code.sdp.isEmpty() ? "电脑没有确认配对。请检查网络、服务和连接码有效期，再重新生成。" : ConnectionManager.HELP + " 请在电脑重新生成直连码。";
+                runOnUiThread(() -> { if (!cancelled && !isFinishing() && !isDestroyed()) { hideAnswer(); working(false); note(hint,true); } });
+            }
+        });
+    }
+    private Bitmap makeQr(String value) {
+        try {
+            int width=Math.min(1200,Math.max(560,getResources().getDisplayMetrics().widthPixels));
+            BitMatrix m=new QRCodeWriter().encode(value, BarcodeFormat.QR_CODE,width,width);
+            int[] pixels=new int[width*width];
+            for(int y=0;y<width;y++)for(int x=0;x<width;x++)pixels[y*width+x]=m.get(x,y)?0xff000000:0xffffffff;
+            return Bitmap.createBitmap(pixels,width,width,Bitmap.Config.RGB_565);
+        } catch(Exception | OutOfMemoryError e){return null;}
+    }
+    private void displayAnswer(String code, Bitmap image) {
+        if (isFinishing() || isDestroyed() || cancelled) { if (image!=null) image.recycle(); return; }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        replyText=code;replyBitmap=image;
+        connect.setVisibility(View.GONE);photo.setVisibility(View.GONE);
+        note("在电脑的「跨网直连」页扫码，或粘贴手机回传码并点击「确认回传」。",false);
+        reply.setVisibility(View.VISIBLE);
+        if (image!=null) {
+            ImageView view=new ImageView(this); view.setImageBitmap(image); view.setContentDescription("仅供自己的电脑扫描的回传码");
+            int size=Math.min(dp(390), getResources().getDisplayMetrics().widthPixels - dp(44));
+            reply.addView(view,new LinearLayout.LayoutParams(size,size));
+        }
+        TextView copy=label("复制手机回传码",16,bg,true);copy.setGravity(Gravity.CENTER);copy.setMinHeight(dp(52));copy.setBackground(round(text,26,0));
+        copy.setOnClickListener(v -> {
+            try {
+                ClipData data=ClipData.newPlainText("Codex Remote", replyText);
+                android.os.PersistableBundle flags=new android.os.PersistableBundle(); flags.putBoolean("android.content.extra.IS_SENSITIVE",true);
+                data.getDescription().setExtras(flags);
+                ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(data);
+                replyNote.setText("已复制。回到电脑粘贴后，等待连接完成。");
+            } catch(RuntimeException e) {replyNote.setText("无法复制，请使用电脑扫码。");}
+        });
+        reply.addView(copy,row(12));
+        replyNote=label(image==null?"回传码较长，请使用复制功能。":"等待电脑确认，返回可取消。",13,muted,false);
+        reply.addView(replyNote,row(8));
+        reply.post(()->scroll.smoothScrollTo(0,Math.max(0,reply.getTop()-dp(70))));
+    }
+    private void hideAnswer() {
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        replyText="";reply.removeAllViews();reply.setVisibility(View.GONE);
+        if(replyBitmap!=null){replyBitmap.recycle();replyBitmap=null;}
+        connect.setVisibility(View.VISIBLE);photo.setVisibility(View.VISIBLE);
+    }
+    private String verifyLink(PairingLink link,NetworkMonitor.Snapshot snapshot) {
+        if(snapshot.network==null || !snapshot.lanPossible || !snapshot.localSubnet)
+            return "旧版配对链接仅限同一可信网段，请连接电脑所在 Wi-Fi 或使用新版连接码。";
         HttpURLConnection conn = null;
         try {
-            conn = link.open("/api/state");
+            conn=(HttpURLConnection)snapshot.network.openConnection(new java.net.URL(link.origin+"/api/state"),java.net.Proxy.NO_PROXY);
+            conn.setInstanceFollowRedirects(false);conn.setUseCaches(false);conn.setConnectTimeout(3500);conn.setReadTimeout(10000);
+            conn.setRequestProperty("X-Token",link.token);conn.setRequestProperty("Accept","application/json");
             pending = conn;
             if (Thread.currentThread().isInterrupted()) return "连接已取消";
             int response = conn.getResponseCode();
@@ -255,7 +399,7 @@ public final class PairingActivity extends Activity {
         } catch (javax.net.ssl.SSLException e) {
             return "远程地址的安全连接失败，请核对电脑配对页上的最新地址。";
         } catch (Exception e) {
-            return "连接不到电脑。请确认桥接在线，换一个局域网地址或复制远程链接重试。";
+            return "连接不到电脑。请确认桥接在线，切换到同一局域网或使用新版连接码。";
         } finally {
             pending = null;
             if (conn != null) conn.disconnect();
@@ -275,17 +419,17 @@ public final class PairingActivity extends Activity {
         final Uri uri = data.getData();
         working(true); note("正在本机识别图片…", false);
         io.execute(() -> {
-            PairingLink decoded = readScreenshot(uri);
+            String decoded = readScreenshot(uri);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 working(false);
                 if (decoded == null) note("没找到有效的配对码，请选择包含完整二维码和白边的清晰截图。", true);
-                else fill(decoded.savedUrl());
+                else fill(decoded);
             });
         });
     }
 
-    private PairingLink readScreenshot(Uri uri) {
+    private String readScreenshot(Uri uri) {
         Bitmap bitmap = null;
         try {
             BitmapFactory.Options opt = new BitmapFactory.Options();
@@ -307,12 +451,15 @@ public final class PairingActivity extends Activity {
             bitmap.recycle(); bitmap = null;
             String raw = PairingQr.decode(w, h, pixels);
             if (raw != null && raw.trim().startsWith("{")) raw = new JSONObject(raw).optString("url", "");
-            return PairingLink.parse(raw);
+            return PairingCode.normalize(raw);
         } catch (Exception | OutOfMemoryError e) { return null; }
         finally { if (bitmap != null) bitmap.recycle(); }
     }
 
     @Override protected void onDestroy() {
+        cancelled=true;
+        WebRtcTransport rtc=pendingPeer; if(rtc!=null)rtc.close();
+        if(reply!=null)hideAnswer();
         io.shutdownNow();
         HttpURLConnection conn = pending;
         if (conn != null) conn.disconnect();

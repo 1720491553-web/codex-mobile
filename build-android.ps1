@@ -5,6 +5,8 @@ param(
     [string]$BuildTools = $env:ANDROID_BUILD_TOOLS,
     [string]$AndroidJar = $env:ANDROID_JAR,
     [string]$Zxing = $env:ZXING_JAR,
+    [string]$WebRtc = $env:WEBRTC_AAR,
+    [ValidateSet('universal','arm64-v8a','armeabi-v7a','x86','x86_64')][string]$Abi = 'universal',
     [string]$Keystore = $env:CODEX_MOBILE_KEYSTORE,
     [string]$KeyAlias = 'codexmobile',
     [switch]$Unsigned,
@@ -13,18 +15,35 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $src = Join-Path $root 'android'
+# Both project notices are mandatory for 1.9.0 and subsequent distributions.
+$licenseHashes = @{
+    'LICENSE' = '350c2c5758d22b3377b7ee8aaa4e14854641d0a8366aad0ec4a8f2cfd094c2bc'
+    'licenses/v1.8.0-MIT.txt' = 'de690fc6fbf82f1cbde0a9b2b6e04c6726eef7ace7d5597b8e25bbdcb5bd3dc6'
+}
+foreach ($entry in $licenseHashes.GetEnumerator()) {
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root $entry.Key)).Hash -ne $entry.Value) { throw 'Review the MIT + NO CLAUDE and historical MIT license notices.' }
+}
 $tc = Join-Path $root 'toolchain'
 if (!$Jdk) { $Jdk = (Get-ChildItem -LiteralPath (Join-Path $tc 'jdk') -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName }
 if (!$BuildTools) { $BuildTools = Join-Path $tc 'bt\android-14' }
 if (!$AndroidJar) { $AndroidJar = Join-Path $tc 'plat\android-34-ext12\android.jar' }
 if (!$Zxing) { $Zxing = Join-Path $tc 'zxing-core.jar' }
+if (!$WebRtc) { $WebRtc = Join-Path $tc 'android-prefixed-stripped-150.7871.10.aar' }
+if (!(Test-Path -LiteralPath $WebRtc -PathType Leaf)) { throw 'Missing Android WebRTC dependency. See docs/build.md and set WEBRTC_AAR.' }
+$WebRtc = (Resolve-Path -LiteralPath $WebRtc).Path
+$rtcDigest = '9032a662101426b384b2a24c4badb2a6706cf53486591c6de00e0e2f033d21a6'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $WebRtc).Hash -ne $rtcDigest) { throw 'Unexpected WebRTC archive. Check its version and SHA256.' }
 if (!$Keystore) { $Keystore = Join-Path $src 'codex-mobile.keystore' }
 $manifest = Join-Path $src 'AndroidManifest.xml'
 $xml = [xml](Get-Content -Raw -LiteralPath $manifest -Encoding UTF8)
 $release = $xml.manifest.versionName
 if ($release -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected semantic version in AndroidManifest.xml' }
 $package = $xml.manifest.package
-if ($TestPackage) { $package += '.qa' }
+if ($TestPackage) {
+    # The offline preview must never be replaced by a build with network access.
+    if ($xml.manifest.'uses-permission' | Where-Object { $_.name -eq 'android.permission.INTERNET' }) { $package += '.test' }
+    else { $package += '.qa' }
+}
 foreach ($item in @((Join-Path $Jdk 'bin\javac.exe'), (Join-Path $BuildTools 'd8.bat'), $AndroidJar, $Zxing)) {
     if (!(Test-Path -LiteralPath $item -PathType Leaf)) { throw "Missing build tool or dependency $item" }
 }
@@ -55,16 +74,30 @@ try {
         $manifest = Join-Path $work 'AndroidManifest.xml'
         [IO.File]::WriteAllText($manifest, $qaXml, [Text.UTF8Encoding]::new($false))
     }
-    $link = @('link','-o','base.apk','-I',$AndroidJar,'--manifest',$manifest,'--java','gen','res.zip','--auto-add-overlay')
+    # Binary distributions carry their third-party license texts inside the APK.
+    $legal = Join-Path $work 'assets\licenses'
+    New-Item -ItemType Directory -Path $legal -Force | Out-Null
+    foreach ($notice in @('LICENSE','licenses/v1.8.0-MIT.txt','licenses/Apache-2.0.txt','licenses/webrtc-sdk-MIT.txt','licenses/WebRTC-notices.txt')) {
+        Copy-Item -LiteralPath (Join-Path $root $notice) -Destination $legal
+    }
+    $link = @('link','-A','assets','-o','base.apk','-I',$AndroidJar,'--manifest',$manifest,'--java','gen','res.zip','--auto-add-overlay')
     if ($TestPackage) { $link += @('--rename-manifest-package',$package) }
     Invoke-AndroidBuildStep $aapt $link
+    $jar = Join-Path $Jdk 'bin\jar.exe'
+    Invoke-AndroidBuildStep $jar @('xf',$WebRtc,'libs/shadow-all.jar','jni/')
+    $arches = if ($Abi -eq 'universal') { @('arm64-v8a','armeabi-v7a','x86','x86_64') } else { @($Abi) }
+    foreach ($arch in $arches) {
+        New-Item -ItemType Directory -Path "lib\$arch" -Force | Out-Null
+        Copy-Item -LiteralPath "jni\$arch\liblkjingle_peerconnection_so.so" -Destination "lib\$arch"
+    }
+    $rtcJar = Join-Path $work 'libs\shadow-all.jar'
     $sources = @(Get-ChildItem -LiteralPath (Join-Path $src 'java'),'gen' -File -Recurse -Filter '*.java' | ForEach-Object { $_.FullName })
-    Invoke-AndroidBuildStep (Join-Path $Jdk 'bin\javac.exe') (@('-encoding','UTF-8','-source','8','-target','8','-classpath',"$AndroidJar;$Zxing",'-d','classes') + $sources)
+    Invoke-AndroidBuildStep (Join-Path $Jdk 'bin\javac.exe') (@('-encoding','UTF-8','-source','8','-target','8','-classpath',"$AndroidJar;$Zxing;$rtcJar",'-d','classes') + $sources)
     $jar = Join-Path $Jdk 'bin\jar.exe'
     Invoke-AndroidBuildStep $jar @('cf','classes.jar','-C','classes','.')
-    Invoke-AndroidBuildStep (Join-Path $BuildTools 'd8.bat') @('--lib',$AndroidJar,'--min-api','26','--output','dex','classes.jar',$Zxing)
+    Invoke-AndroidBuildStep (Join-Path $BuildTools 'd8.bat') @('--lib',$AndroidJar,'--min-api','26','--output','dex','classes.jar',$Zxing,$rtcJar)
     Copy-Item -LiteralPath 'base.apk' -Destination 'packed.apk'
-    Invoke-AndroidBuildStep $jar @('uf','packed.apk','-C','dex','classes.dex')
+    Invoke-AndroidBuildStep $jar @('uf','packed.apk','-C','dex','classes.dex','-C','.', 'lib')
     $align = Join-Path $BuildTools 'zipalign.exe'
     Invoke-AndroidBuildStep $align @('-f','4','packed.apk','aligned.apk')
     $apk = 'aligned.apk'
@@ -82,6 +115,7 @@ try {
     $details = Invoke-AndroidBuildStep (Join-Path $BuildTools 'aapt.exe') @('dump','badging',$apk)
     $info = $details | Select-Object -First 1
     if (!$info.Contains("name='$package'") -or !$info.Contains("versionName='$release'") -or !$info.Contains("versionCode='$($xml.manifest.versionCode)'")) { throw 'APK manifest mismatch' }
+    if ($Abi -ne 'universal') { $suffix += '-' + $Abi }
     if ($TestPackage) { $suffix += '-qa' }
     $outDir = if ($TestPackage -or $Unsigned) { $buildRoot } else { $root }
     $target = Join-Path $outDir "CodexRemote-v$release$suffix.apk"

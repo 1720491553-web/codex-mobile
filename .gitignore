@@ -46,3 +46,16 @@ __pycache__/
 /.vscode/
 .DS_Store
 Thumbs.db
+
+**/paired-devices.json*
+**/task-index.json*
+*.aar
+*.node
+*.so
+*.sdp
+*.class
+!/.env.example
+
+**/relay-client.json*
+**/relay-config.json*
+**/relay-data/

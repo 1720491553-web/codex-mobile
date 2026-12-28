@@ -59,6 +59,12 @@
             if ("draft".equals(demo)) {
                 input.setText("帮我整理这些文件中的要点"); draft().files.add("草案.pdf");draft().files.add("封面.png");renderAttachments();
             }
+            if ("connection".equals(demo) || "disconnected".equals(demo)) {
+                prefs.edit().remove("mode").remove("relayAllowed").remove("stunAllowed").remove("autoReconnect").remove("advancedNetwork").remove("p2pTimeout").apply();
+                if ("disconnected".equals(demo)) disconnected(ConnectionManager.HELP + " 中继未启用。");
+                ui.post(() -> openConnectionSheet());
+            }
+            if ("welcome".equals(demo)) showWelcome(null);
             if ("sheet".equals(demo)) ui.post(() -> openSettingsSheet());
             if (stream) {
                 for (int n = 0; n < 40; n++) {
