@@ -1,0 +1,22 @@
+{
+	admin off
+	log default {
+		output discard
+	}
+}
+{$RELAY_DOMAIN} {
+	header {
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		-Server
+	}
+	@allowed path /healthz /api/* /relay/host /relay/stream/*
+	handle @allowed {
+		# Caddy streams text/event-stream natively and cancels the upstream when a phone leaves.
+		reverse_proxy codex-remote-relay:8080
+	}
+	handle {
+		respond 404
+	}
+}
