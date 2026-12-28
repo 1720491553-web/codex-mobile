@@ -29,6 +29,8 @@ def replace(source, start, end, body=''):
 
 with tempfile.TemporaryDirectory(prefix='test-', dir=out) as temp:
     work = Path(temp)
+    shutil.copyfile(root/'LICENSE',work/'LICENSE')
+    shutil.copytree(root/'licenses',work/'licenses')
     src = work / 'android'
     for folder in ('java', 'res'):
         shutil.copytree(root / 'android' / folder, src / folder, ignore=shutil.ignore_patterns('*.bak'))
@@ -40,12 +42,21 @@ with tempfile.TemporaryDirectory(prefix='test-', dir=out) as temp:
     (src / 'AndroidManifest.xml').write_text(xml, encoding='utf-8')
     main = src / 'java/com/xiaoyu/codexmobile/MainActivity.java'
     s = main.read_text(encoding='utf-8-sig').replace('getResources().getDisplayMetrics().widthPixels', 'testWidth()')
-    s = replace(s, '        connection = PairingLink.parse(prefs.getString', '    @Override protected void onResume', '        offlineScreen(); }')
-    s = replace(s, '    private void startSse() {', '    private void handleSse(')
+    s = replace(s, '        DeviceProfile profile = DeviceProfile.load(prefs);', '    @Override protected void onResume', '        offlineScreen(); }')
+    s = replace(s, '    private void startSse() {', '    private void routeChanged(')
     s = replace(s, '    private void downloadToDevice(String url, String name) {', '    private void loadImage(')
     s = replace(s, '    private void apiGet(', '    private static String readAll(', (here / 'OfflineScreens.java.inc').read_text(encoding='utf-8-sig'))
     if any(k in s for k in ('connection.open(', 'new URL(', 'dm.enqueue(')) or 'android.permission.INTERNET' in xml:
         raise ValueError('Real network code found')
+    # Demo addresses and metrics exist only in the permission-free QA build.
+    s = s.replace('connection.device.relay : "";', 'connection.device.relay : "https://relay.example.org";')
+    s = s.replace('cm==null?"等待连接":cm.label()', 'cm==null?(!online?"连接失败":connectionMode()==3?"HTTPS 中继":connectionMode()==2?"WebRTC 直连":"局域网直连"):cm.label()')
+    s = s.replace('!online||cm==null||cm.latency<0?', '!online?"等待测量":cm==null?(connectionMode()==3?"86 ms":"12 ms"):cm.latency<0?')
+    s = s.replace('cm==null?"正在检测网络":cm.network()', 'cm==null?(connectionMode()==3?"移动数据":"Wi-Fi · 同一网段"):cm.network()')
+    s = s.replace('cm==null?"":cm.address()', 'cm==null?(connectionMode()==3?relayOrigin():"demo.example.org"):cm.address()')
+    s = s.replace('cm==null?"暂不可用":cm.device.legacy', 'cm==null?"示例设备":cm.device.legacy')
+    s = s.replace('String ping=responseAt==0?', 'String ping=cm==null&&online?"不到 1 秒前":responseAt==0?')
+    s = s.replace('String flow=!online?', 'String flow=cm==null&&online?"实时推送":!online?')
     main.write_text(s, encoding='utf-8')
     env = dict(os.environ, CODEX_MOBILE_STORE_PASS='android', CODEX_MOBILE_KEY_PASS='android')
     sp.run([shutil.which('pwsh') or 'powershell', '-NoProfile', '-File', script, '-TestPackage', '-Jdk', jdk,
