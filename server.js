@@ -1,4 +1,4 @@
-// Codex 远程 ‧ Node.js 桥接服务。只依赖 Node 内置模块。
+// Codex 远程 · 业务桥接。WebRTC 由 desktop/connection 按需加载。
 'use strict';
 const http = require('node:http');
 const fs = require('node:fs');
@@ -7,6 +7,11 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const config = require('./lib/config');
+const { ConnectionManager } = require('./desktop/connection/connection-manager');
+const { createDesktopFollower, desktopRunning } = require('./desktop/connection/desktop-follow');
+const { EventJournal, TaskIndex } = require('./desktop/connection/sse-resume');
+const { digest, mac, same } = require('./desktop/connection/pairing-code');
+const { DeviceAuth, header: deviceHeader } = require('./desktop/connection/device-auth');
 const { cleanThreadCwd, createThreadStore } = require('./lib/thread-store');
 
 // Tests inject an in-process, metadata-only RPC endpoint and isolated directories.
@@ -25,8 +30,8 @@ fs.mkdirSync(dataDir, { recursive: true });
 let closing = false;
 function log(...a) {
   if (options.quiet) return;
-  const entry = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')
-    .replace(/([?&#]t=)[^&\s]*/gi, '$1[redacted]');
+  // Only static event labels and numeric counters reach logs. Never persist RPC payloads or raw errors.
+  const entry = String(a[0]).split(' at http')[0] + a.slice(1).filter(Number.isSafeInteger).map(v => ' '+v).join('');
   const line = '[' + new Date().toISOString() + '] ' + entry;
   try { fs.appendFileSync(LOG_FILE, line + '\n', 'utf8'); } catch {}
   try { console.log(line); } catch {}
@@ -40,7 +45,21 @@ const store = createThreadStore(codexHome, log);
 const readThreadIndex = store.readIndex;
 let index = readThreadIndex();
 const T = new Map(), remoteStatus = new Map(), clients = new Set(), pendingArchives = new Set();
+const events = new EventJournal();
+const tasks = new TaskIndex(path.join(dataDir, 'task-index.json'));
+const connections = new ConnectionManager({ dataDir, stun: options.stun, testOrigin: options.rpc && options.testOrigin,
+  endpoint: () => ({ host: HOST === '0.0.0.0' ? '127.0.0.1' : HOST === '::' ? '::1' : HOST, port: server.address().port }),
+  interfaces: primaryLanIps,
+  onRevoke: id => { for (const res of clients) if (res.deviceId === id) res.end(); },
+});
+const deviceAuth = new DeviceAuth(connections.devices);
 let selection = 0, selectionOp = 0, pendingSend = false;
+const liveDesktop = createDesktopFollower({ home:codexHome, rpc, apply:applyDesktopTail, current() {
+  if (!clients.size || !appReady || closing || pendingSend) return null;
+  const t = T.get(state.currentThreadId);
+  if (!t || !t.itemsLoaded || t.busy || t.attached || t.archived || isArchived(t.id) || pendingArchives.has(t.id)) return null;
+  return { thread:t, version:selection, revision:t.contentRevision, active:remoteStatus.get(t.id) };
+}});
 const archivedNotice = '这条对话已归档，取消归档后即可继续。';
 function resetSelection() {
   state.currentThreadId = null;
@@ -116,7 +135,7 @@ function snapshotSignature(db) {
   return JSON.stringify([db.active, db.archived].map(rows => rows.map(r => [r.id, r.archivedAt, r.model, r.effort, r.title, r.cwd])));
 }
 let indexSignature = snapshotSignature(index);
-function refreshIndex(force = false) {
+function refreshIndex(force = false, deferSettings = false) {
   const next = readThreadIndex();
   if (!next.available) return false;
   const previous = index, signature = snapshotSignature(next);
@@ -151,7 +170,7 @@ function refreshIndex(force = false) {
   const changed = syncCurrentPrefs(leave ? null : current);
   if (leave || changed || force || metadata !== state.threads.length || wasArchived !== nowArchived) saveState();
   if (leave || (wasArchived && !nowArchived && current)) publishSelection(leave ? null : current);
-  else { broadcastThreads(); if (changed || force) publishSettings(); }
+  else { broadcastThreads(); if (!deferSettings && (changed || force)) publishSettings(); }
   return true;
 }
 let dbWatcher, poll, pendingRefresh;
@@ -202,22 +221,36 @@ function activeCwd() { return cleanThreadCwd(T.get(state.currentThreadId)?.cwd |
 
 // ---------------- 文件快照（用于识别任务产物） ----------------
 const IGNORE_DIRS = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv', '.cache', '.idea', '.vscode', 'android-tools', 'cache']);
-let _scanTruncated = false;
-function scanFiles(root) {
+// Do not index private bridge state, deploy credentials or signing files as workspace artifacts.
+function privateFile(name) {
+  return /^(?:\.env(?:\..*)?|(?:state|relay-(?:config|client)|paired-devices|task-index)\.json(?:\..*)?|server\.log|remote-(?:fixed-)?url\.txt)$|\.(?:dpapi|keystore|jks|pfx|p12|pem|key|sqlite(?:-\w+)?)$/i.test(path.basename(name));
+}
+function childOf(root, file) {
+  const r=path.relative(root,file);
+  return r!=='' && r!=='..' && !r.startsWith('..'+path.sep) && !path.isAbsolute(r);
+}
+function exposedFile(file) {
+  if (!file || typeof file!=='string' || privateFile(file)) return false;
+  try { return fs.lstatSync(file).isFile() && !privateFile(fs.realpathSync(file)); } catch { return false; }
+}
+async function scanFiles(root, budgetMs = 6000) {
   const map = new Map();
   const start = Date.now();
+  let slice = start;
   let visited = 0;
   let truncated = false;
   const stack = [{ dir: root, rel: '', depth: 0 }];
   while (stack.length) {
     const { dir, rel, depth } = stack.pop();
-    if (visited > 40000 || Date.now() - start > 6000) { truncated = true; break; }
+    if (visited > 40000 || Date.now() - start > budgetMs) { truncated = true; break; }
     let ents;
-    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { continue; }
+    try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch (e) { continue; }
     for (const e of ents) {
-      visited++;
+      // Long Windows directory walks must not starve app-server stdout, TLS or event streams.
+      if (Date.now() - slice >= 8) { await new Promise(resolve => setImmediate(resolve)); slice = Date.now(); }
+      if (closing || ++visited > 40000 || Date.now() - start > budgetMs) { truncated = true; stack.length = 0; break; }
       const full = path.join(dir, e.name);
-      if (full.startsWith(BRIDGE_DIR)) continue;
+      if (childOf(BRIDGE_DIR,full) || (e.isFile() && privateFile(e.name))) continue;
       if (e.isSymbolicLink()) continue;
       if (e.isDirectory()) {
         if (e.name.startsWith('.') || IGNORE_DIRS.has(e.name)) continue;
@@ -274,7 +307,8 @@ function filesFromUnifiedDiff(diff, cwd) {
   for (const e of entries) {
     if (!e || e.deleted || !e.rel) continue;
     const full = path.resolve(cwd || state.cwd, e.rel);
-    if (seen.has(full)) continue; seen.add(full);
+    if (!childOf(cwd || state.cwd,full) || seen.has(full) || !exposedFile(full)) continue;
+    seen.add(full);
     let st;
     try { st = fs.statSync(full); if (!st.isFile() || st.size > 300 * 1024 * 1024) continue; } catch (err) { continue; }
     out.push({ path: full, rel: e.rel, name: path.basename(full), size: st.size, mtimeMs: st.mtimeMs, change: e.change });
@@ -315,10 +349,14 @@ function clearLive(t) {
   if (t.liveTimer) { clearInterval(t.liveTimer); t.liveTimer = null; }
   t.liveFiles = []; t.liveMap = new Map();
 }
-function pollLive(t) {
+async function pollLive(t) {
   if (!t.busy || !t.snapshotBefore || t.snapshotBefore.complete === false) return;
   let after;
-  try { after = scanFiles(t.cwd); } catch (e) { return; }
+  if (t.scanInFlight || t.hasTurnDiff) return;
+  const before = t.snapshotBefore, watch = t.liveTimer;
+  t.scanInFlight = true;
+  try { after = await scanFiles(t.cwd); } catch (e) { return; } finally { t.scanInFlight = false; }
+  if (closing || !t.busy || watch !== t.liveTimer || before !== t.snapshotBefore || t.hasTurnDiff) return;
   if (after.complete === false) return;
   const turnStart = t.startedAt || Date.now();
   let changed = false;
@@ -346,7 +384,7 @@ function startLiveWatch(t) {
   if (!t.busy || !t.snapshotBefore) return;
   t.liveTimer = setInterval(() => {
     if (!t.busy) { clearLive(t); return; }
-    pollLive(t);
+    pollLive(t).catch(() => log('live scan failed'));
   }, 1200);
   if (t.liveTimer.unref) t.liveTimer.unref();
 }
@@ -377,11 +415,11 @@ function startAppServer() {
       buf = buf.slice(idx + 1);
       if (!line) continue;
       let msg;
-      try { msg = JSON.parse(line); } catch (e) { log('non-json', line.slice(0, 200)); continue; }
+      try { msg = JSON.parse(line); } catch (e) { log('invalid desktop response'); continue; }
       onMessage(msg);
     }
   });
-  child.stderr.on('data', d => { const s = d.toString(); if (s.trim()) log('[stderr]', s.slice(0, 1200)); });
+  child.stderr.on('data', d => { const s = d.toString(); if (s.trim()) log('desktop diagnostic'); });
   child.on('error', e => log('app-server error', e.message));
   child.stdin.on('error', e => log('app-server stdin', e.message));
   child.on('close', (code, sig) => {
@@ -412,7 +450,7 @@ async function boot() {
   log('spawning app-server', CODEX);
   const instance = startAppServer();
   try {
-    await rpc('initialize', { clientInfo: { name: 'codex-mobile', version: '1.8.0', title: 'Codex Remote' }, capabilities: {} }, 30000);
+    await rpc('initialize', { clientInfo: { name: 'codex-mobile', version: '1.9.0', title: 'Codex Remote' }, capabilities: {} }, 30000);
     sendRaw({ jsonrpc: '2.0', method: 'initialized', params: {} });
     appReady = true; booting = false;
     try {
@@ -542,7 +580,7 @@ function sendPluginAsset(res, id, kind) {
   const headers = { 'Content-Type': type, 'Content-Length': st.size, 'Cache-Control': 'private, max-age=3600' };
   if (ext === '.svg') headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'";
   res.writeHead(200, headers);
-  fs.createReadStream(full).pipe(res);
+  const stream=fs.createReadStream(full);stream.on('error',()=>res.destroy());res.once('close',()=>stream.destroy());stream.pipe(res);
   return true;
 }
 
@@ -557,17 +595,23 @@ function resolveLibraryFile(key) {
     if (parts.length < 4) return null;
     return resolveTurnFile(parts[1], parts[2], parseInt(parts[3], 10));
   }
-  if (key.startsWith('w|')) return libraryExtras.get(key) || null;
+  if (key.startsWith('w|')) {
+    const full=libraryExtras.get(key);
+    if (!exposedFile(full))return null;
+    try {return childOf(fs.realpathSync(state.cwd),fs.realpathSync(full))?full:null;} catch {return null;}
+  }
   return null;
 }
-function buildLibrary(force) {
+async function buildLibrary(force) {
+  const workspace = state.cwd;
   if (!force && libraryCache.at && Date.now() - libraryCache.at < 12000) return libraryCache.items;
   const items = [];
+  const nextExtras = new Map();
   const knownPaths = new Set();
   for (const [threadId, turns] of Object.entries(state.threadFiles || {})) {
     for (const [turnId, arr] of Object.entries(turns || {})) {
       (arr || []).forEach((f, idx) => {
-        if (!f || !f.path || !fs.existsSync(f.path)) return;
+        if (!f || !exposedFile(f.path)) return;
         knownPaths.add(f.path);
         const ext = path.extname(f.name || f.path).toLowerCase();
         items.push({
@@ -584,23 +628,24 @@ function buildLibrary(force) {
     }
   }
   try {
-    const ws = scanFiles(state.cwd);
+    const ws = await scanFiles(workspace);
     const extra = [];
     for (const [full, a] of ws) {
       if (knownPaths.has(full)) continue;
       const ext = path.extname(full).toLowerCase();
       const key = keyForWorkspace(full);
-      libraryExtras.set(key, full);
-      extra.push({
+      extra.push({ full,
         key, name: path.basename(full), rel: a.rel, size: a.size, mtimeMs: a.mtimeMs,
         isImage: IMG_EXT.has(ext), isText: TEXT_EXT.has(ext), source: 'workspace',
       });
     }
     extra.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
-    items.push(...extra.slice(0, 90));
+    for (const { full, ...item } of extra.slice(0, 90)) { nextExtras.set(item.key,full); items.push(item); }
   } catch (e) { log('library scan fail', String(e)); }
   items.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
   const out = items.slice(0, 140);
+  if (workspace !== state.cwd || closing) throw problem(409, '工作区已切换，请重新加载资料库');
+  libraryExtras = nextExtras;
   libraryCache = { at: Date.now(), items: out };
   return out;
 }
@@ -670,6 +715,8 @@ function deltaItem(t, itemId, kind, delta, turnId) {
     it = { id: itemId, kind, text: '', turnId: turnId || null };
     t.items.push(it);
     t.itemIndex.set(itemId, it);
+    // Some providers start with a delta. Older clients need an item before that first delta.
+    broadcast('item', { threadId:t.id, item:it });
   }
   it.text = (it.text || '') + delta;
   return it;
@@ -700,7 +747,7 @@ function handleServerRequest(msg) {
   sendRaw({ jsonrpc: '2.0', id: msg.id, result });
 }
 
-function computeFiles(t, turnId) {
+async function computeFiles(t, turnId) {
   clearLive(t);
   t.liveFiles = [];
   broadcast('livefiles', { threadId: t.id, files: [] });
@@ -710,7 +757,9 @@ function computeFiles(t, turnId) {
     diff = (t.turnDiffFiles || []).slice(0, 80);
   } else if (t.snapshotBefore && t.snapshotBefore.complete !== false) {
     let after;
-    try { after = scanFiles(t.cwd); } catch (e) { log('scan after fail', String(e)); t.snapshotBefore = null; return; }
+    const before = t.snapshotBefore;
+    try { after = await scanFiles(t.cwd); } catch { log('scan after fail'); return; }
+    if (closing || t.busy || before !== t.snapshotBefore || (t.turnId && turnId !== t.turnId)) return;
     if (after.complete !== false) {
       const turnStart = t.startedAt || Date.now();
       diff = diffFiles(t.snapshotBefore, after).filter(f => f.mtimeMs >= turnStart - 2000);
@@ -780,7 +829,7 @@ function handleNotification(m, p) {
       }
       const meta = metaOf(threadId); if (meta) { meta.updatedAt = Math.floor(Date.now() / 1000); saveState(); }
       broadcast('turn', { threadId, busy: false, turnId: turn.id || t.turnId, status: turn.status, error: t.error, durationMs: turn.durationMs || (t.startedAt ? Date.now() - t.startedAt : null) });
-      try { computeFiles(t, turn.id || t.turnId); } catch (e) { log('computeFiles fail', String(e)); }
+      computeFiles(t, turn.id || t.turnId).catch(() => log('computeFiles fail'));
       // 回合结束后释放 Codex 的单写者锁，电脑端 Codex 才能打开并继续这个手机创建的会话
       scheduleThreadRelease(t, 1500);
       break;
@@ -809,7 +858,7 @@ function handleNotification(m, p) {
     case 'item/commandExecution/outputDelta': {
       const t = threadRuntime(threadId);
       let it = t.itemIndex.get(p.itemId);
-      if (!it) { it = { id: p.itemId, kind: 'command', command: '', output: '', status: 'inProgress', turnId: p.turnId || null }; t.items.push(it); t.itemIndex.set(p.itemId, it); }
+      if (!it) { it = { id: p.itemId, kind: 'command', command: '', output: '', status: 'inProgress', turnId: p.turnId || null }; t.items.push(it); t.itemIndex.set(p.itemId, it); broadcast('item', { threadId, item:it }); }
       it.output = (it.output || '') + (p.delta || '');
       broadcast('delta', { threadId, itemId: p.itemId, kind: 'command', turnId: p.turnId, field: 'output', delta: p.delta });
       break;
@@ -839,13 +888,13 @@ function handleNotification(m, p) {
       const t = threadId ? threadRuntime(threadId) : null;
       const text = (p.error && (p.error.message || p.error)) || '未知错误';
       const msgText = typeof text === 'string' ? text : JSON.stringify(text);
-      log('error notification', msgText.slice(0, 500));
+      log('error notification');
       if (t) { t.notice = msgText.slice(0, 500); broadcast('notice', { threadId, text: msgText.slice(0, 500), level: 'error' }); }
       break;
     }
     case 'warning': {
       const text = typeof p.message === 'string' ? p.message : JSON.stringify(p).slice(0, 300);
-      log('warning', text);
+      log('warning');
       if (threadId) broadcast('notice', { threadId, text, level: 'warn' });
       break;
     }
@@ -855,8 +904,16 @@ function handleNotification(m, p) {
 
 // ---------------- SSE ----------------
 function broadcast(event, data) {
-  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const res of clients) { try { res.write(payload); } catch (e) {} }
+  const t = data.threadId && T.get(data.threadId);
+  if (t && ['turn','item','delta'].includes(event)) t.contentRevision = (t.contentRevision || 0) + 1;
+  const payload = events.append(event, data);
+  try { tasks.event(event, data, events.cursor); } catch { log('task metadata unavailable'); }
+  for (const res of clients) {
+    try {
+      if (res.writableLength > 4 * 1024 * 1024) res.destroy();
+      else { res.lastLiveWrite = Date.now(); res.write(payload); }
+    } catch { res.destroy(); }
+  }
 }
 
 // ---------------- 动作 ----------------
@@ -936,6 +993,60 @@ async function resumeThread(t) {
   }
 }
 
+// Use the latest persisted turns for desktop-owned work. Only send changed items. Rebuild on rollback.
+function historyItems(turns, active = false) {
+  const items = [];
+  for (const turn of turns) for (const raw of turn.items || []) {
+    const n = normItem(raw);
+    if (!n || (n.kind === 'reasoning' && !n.text)) continue;
+    if (n.kind === 'command' && n.status === 'inProgress' && turn.status !== 'inProgress' && !(active && turn === turns.at(-1))) n.status = 'failed';
+    n.turnId = turn.id; items.push(n);
+  }
+  return items;
+}
+function applyDesktopTail(t, turns, full, active) {
+  const last = turns.at(-1);
+  const before = t.items;
+  const ids = new Set(turns.map(turn => turn.id));
+  let at = full ? 0 : before.length;
+  while (at && ids.has(before[at-1].turnId)) at--;
+  const tail = historyItems(turns, active);
+  const changes = [];
+  let replace = at + tail.length < before.length;
+  for (let i=0; i<tail.length && !replace; i++) {
+    const next = tail[i], old = before[at+i];
+    if (!old) { changes.push(['item',{threadId:t.id,item:next}]); continue; }
+    if (old.id !== next.id || old.kind !== next.kind || old.turnId !== next.turnId) { replace = true; break; }
+    if (JSON.stringify(old) === JSON.stringify(next)) continue;
+    const field = next.kind === 'command' ? 'output' : 'text';
+    const a = old[field], b = next[field];
+    if (typeof a === 'string' && typeof b === 'string' && b.length > a.length && b.startsWith(a) &&
+        JSON.stringify({...next,[field]:a}) === JSON.stringify(old)) {
+      changes.push(['delta',{threadId:t.id,turnId:next.turnId,itemId:next.id,kind:next.kind,field,delta:b.slice(a.length)}]);
+    } else changes.push(['item',{threadId:t.id,item:next}]);
+  }
+  const transition = !!t.externalBusy !== active || (active && t.turnId !== last?.id);
+  t.lastTurnId = last?.id || '';
+  remoteStatus.set(t.id, active);
+  if (!transition && !replace && !changes.length) return;
+  if (replace || changes.length) {
+    t.items = before.slice(0,at).concat(tail);
+    t.itemIndex = new Map(t.items.map(n => [n.id,n]));
+  }
+  t.contentRevision = (t.contentRevision || 0) + 1;
+  t.externalBusy = active;
+  if (transition) {
+    t.turnId = last?.id || null;
+    t.startedAt = active ? (last?.startedAt ? last.startedAt * 1000 : Date.now()) : null;
+    if (active) { t.notice = desktopNotice; t.error = null; }
+    else if (t.notice === desktopNotice) t.notice = null;
+    broadcastThreads();
+  }
+  if (replace || transition || changes.length > 48) {
+    broadcast('init',{ready:appReady,state:pubState(),thread:pubThread(t),serverTime:Date.now(),liveSync:1});
+  } else for (const [type,data] of changes) broadcast(type,data);
+}
+const desktopNotice = '电脑端正在运行，手机会同步可用的进度。任务结束后即可继续。';
 async function loadThread(threadId, opts) {
   opts = opts || {};
   let t = T.get(threadId);
@@ -946,33 +1057,37 @@ async function loadThread(threadId, opts) {
   if (!appReady) throw new Error('桥接服务尚未就绪');
   try {
     // 只读历史不需要 thread/resume，不会抢占电脑端的写者锁
+    const startRevision = t?.contentRevision || 0;
     const r = await rpc('thread/read', { threadId, includeTurns: true }, 60000);
     const th = r.thread || {};
+    if (th.id !== threadId || !Array.isArray(th.turns)) throw new Error('无法确认这条对话的历史');
+    const saved = th.turns.at(-1);
+    const external = !t?.attached && (th.status?.type === 'active' ||
+      await desktopRunning(codexHome,th.path,threadId,saved,!!t?.externalBusy && t.turnId === saved?.id));
+    const newer = T.get(threadId);
+    if (newer && (newer.busy || (newer.contentRevision || 0) !== startRevision)) return newer;
     if (!t) t = threadRuntime(threadId, th.cwd || cwd);
     t.cwd = th.cwd || cwd;
     if (th.name) t.title = th.name; else if (!t.title || t.title === '新对话') t.title = th.preview || (meta && meta.title) || '新对话';
     t.hasRollout = true;
     if (!t.busy) {
-      t.items = []; t.itemIndex = new Map();
-      let lastInProgress = null;
-      for (const turn of (th.turns || [])) {
-        for (const raw of (turn.items || [])) {
-          const n = normItem(raw);
-          if (!n) continue;
-          if (n.kind === 'command' && n.status === 'inProgress') n.status = 'failed';
-          if (n.kind === 'reasoning' && !n.text) continue;
-          n.turnId = turn.id;
-          t.items.push(n); t.itemIndex.set(n.id, n);
-        }
-        if (turn.status === 'inProgress') lastInProgress = turn;
-      }
+      const turns = th.turns || [], last = turns.at(-1);
+      t.rolloutPath = th.path || null;
+      t.lastTurnId = last?.id || '';
+      t.contentRevision = (t.contentRevision || 0) + 1;
+      t.items = historyItems(turns,external);
+      t.itemIndex = new Map(t.items.map(n => [n.id,n]));
+      const lastInProgress = last?.status === 'inProgress' ? last : null;
       t.itemsLoaded = true;
       t.filesByTurn = state.threadFiles[threadId] || {};
-      t.externalBusy = !t.attached && (!!lastInProgress || th.status?.type === 'active');
+      t.externalBusy = !t.attached && external;
       remoteStatus.set(threadId, t.externalBusy);
       if (!t.externalBusy && t.notice?.startsWith('电脑端正在运行')) t.notice = null;
       if (lastInProgress && t.attached) { t.busy = true; t.turnId = lastInProgress.id; t.startedAt = Date.now() - 1000; t.snapshotBefore = null; }
-      else if (t.externalBusy) { t.busy = false; t.notice = '电脑端正在运行这个会话，手机上暂时只能看历史；等电脑端这轮结束后再发送。'; }
+      else if (t.externalBusy) {
+        t.busy = false; t.notice = desktopNotice; t.turnId = last?.id || null;
+        t.startedAt = last?.startedAt ? last.startedAt*1000 : t.startedAt || Date.now();
+      }
     }
     attachThreadPrefs(t);
     return t;
@@ -988,7 +1103,7 @@ async function loadThread(threadId, opts) {
   }
 }
 
-async function sendMessage(text) {
+async function sendMessage(text, requestId) {
   if (!appReady) throw Object.assign(new Error('桥接服务尚未就绪，请稍等几秒'), { status: 503 });
   if (state.currentThreadId) {
     const id = state.currentThreadId;
@@ -1016,10 +1131,11 @@ async function sendMessage(text) {
     }
   }
   if (t.releaseTimer) { clearTimeout(t.releaseTimer); t.releaseTimer = null; }
+  tasks.attach(requestId, t.id);
   t.busy = true; t.startedAt = Date.now(); t.error = null; t.notice = null; t.turnId = null; t.readOnly = false;
   t.hasTurnDiff = false; t.turnDiffFiles = [];
   broadcast('turn', { threadId: t.id, busy: true, startedAt: t.startedAt });
-  try { t.snapshotBefore = scanFiles(t.cwd); } catch (e) { t.snapshotBefore = null; }
+  try { t.snapshotBefore = await scanFiles(t.cwd, 350); } catch (e) { t.snapshotBefore = null; }
   startLiveWatch(t);
   try {
     // summary:auto 请求模型返回可展示的思考摘要（不包含原始思维链）
@@ -1052,6 +1168,7 @@ function assertSelection(body) {
 }
 function assertWritable(id) {
   if (id && (isArchived(id) || pendingArchives.has(id))) throw problem(409, archivedNotice);
+  if (id && T.get(id)?.externalBusy && state.currentThreadId === id) throw problem(409, desktopNotice);
 }
 async function currentSnapshot() {
   refreshIndex();
@@ -1063,7 +1180,7 @@ async function currentSnapshot() {
   }
   if (version !== selection || id !== state.currentThreadId) t = T.get(state.currentThreadId);
   if (t && syncCurrentPrefs(t)) saveState();
-  return { ready: appReady, state: pubState(), thread: pubThread(t), serverTime: Date.now() };
+  return { liveSync:1, ready: appReady, state: pubState(), thread: pubThread(t), cursor: events.cursor, serverTime: Date.now() };
 }
 async function listThreads() {
   let remote = [];
@@ -1074,9 +1191,9 @@ async function listThreads() {
   refreshIndex();
   for (const entry of remote) {
     if (!entry.status) continue;
-    remoteStatus.set(entry.id, entry.status.type === 'active');
     const t = T.get(entry.id);
-    if (t?.externalBusy && entry.status.type === 'idle') {
+    remoteStatus.set(entry.id, entry.status.type === 'active' || (entry.id === state.currentThreadId && !!t?.externalBusy));
+    if (t?.externalBusy && entry.id !== state.currentThreadId && entry.status.type === 'idle') {
       t.externalBusy = false;
       if (t.notice?.startsWith('电脑端正在运行')) t.notice = null;
     }
@@ -1117,7 +1234,8 @@ async function changeArchive(body) {
         try { remote = (await rpc('thread/read', { threadId: id, includeTurns: true }, 15000)).thread; }
         catch { throw problem(503, '暂时无法确认电脑端任务状态，请刷新后重试'); }
         if (!remote || remote.id !== id) throw problem(503, '无法确认电脑端会话');
-        if (busy() || remote.status?.type === 'active' || remote.turns?.some(t => t.status === 'inProgress') ||
+        const live = await desktopRunning(codexHome,remote.path,id,remote.turns?.at(-1));
+        if (busy() || live || remote.status?.type === 'active' || remote.turns?.some(t => t.status === 'inProgress') ||
             (remoteStatus.get(id) && remote.status?.type !== 'idle')) {
           throw problem(409, '这条对话还在运行，完成后再归档');
         }
@@ -1151,7 +1269,8 @@ function saveSettings(body) {
       if (!index.map[target]) throw problem(404, '找不到要修改的会话');
       assertWritable(target);
       if (!store.writePrefs(target, { model, effort })) throw problem(503, '电脑端设置写入失败，请稍后重试');
-      if (!refreshIndex() || model && index.map[target]?.model !== model || effort && index.map[target]?.effort !== effort) {
+      // saveSettings publishes the final settings once, after applying the whole form.
+      if (!refreshIndex(false, true) || model && index.map[target]?.model !== model || effort && index.map[target]?.effort !== effort) {
         throw problem(503, '无法确认电脑端设置，请刷新后重试');
       }
     } else {
@@ -1162,7 +1281,7 @@ function saveSettings(body) {
       if (!state.currentThreadId) syncCurrentPrefs();
     }
   }
-  if (cwd !== null) { state.cwd = path.resolve(cwd); libraryCache.at = 0; pluginCache.at = 0; }
+  if (cwd !== null) { state.cwd = path.resolve(cwd); libraryExtras.clear(); libraryCache.at = 0; pluginCache.at = 0; }
   for (const name of ['userName', 'appName']) {
     if (body[name] != null) state[name] = Array.from(String(body[name]).replace(/\s+/g, ' ').trim()).slice(0, 24).join('') || config.defaultNames[name];
   }
@@ -1177,25 +1296,34 @@ async function readBody(req, limit = 2e6) {
     if (bytes > limit) throw problem(413, '请求体过大');
     chunks.push(part);
   }
+  const raw = Buffer.concat(chunks, bytes);
+  if (req.bodyDigest && !same(req.bodyDigest, digest(raw))) throw problem(400, '提交内容校验失败');
   if (!bytes) return {};
   try {
-    const value = JSON.parse(Buffer.concat(chunks, bytes).toString('utf8'));
+    const value = JSON.parse(raw.toString('utf8'));
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   } catch {}
   throw problem(400, '请求格式不正确');
 }
 function json(res, code, obj) { const s = JSON.stringify(obj); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(s); }
 function tokenOk(req, u) {
+  if (req.deviceId) return !!connections.devices.keyHash(req.deviceId);
   const tk = u.searchParams.get('t') || req.headers['x-token'] || '';
   if (!tk) return false;
+  if (connections.devices.valid(tk)) return true;
   try { return crypto.timingSafeEqual(Buffer.from(String(tk)), Buffer.from(state.token)); } catch (e) { return false; }
 }
 function primaryLanIps() {
+  if (options.interfaces) return options.interfaces;
   const ifs = os.networkInterfaces();
   const out = [];
   for (const name of Object.keys(ifs)) {
     for (const a of ifs[name] || []) {
-      if (a.family === 'IPv4' && !a.internal) out.push({ name, address: a.address });
+      if (a.family === 'IPv4' && !a.internal && /^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.)/.test(a.address)) {
+        const mask = a.netmask.split('.').map(Number);
+        const network = a.address.split('.').map((n, i) => Number(n) & mask[i]).join('.');
+        out.push({ name, address: a.address, subnet: network + '/' + (a.cidr?.split('/')[1] || 32) });
+      }
     }
   }
   const good = out.filter(x => !/vgate|virtual|vmware|vbox|hyper-v|wsl|loopback|tun|tap|meta|mihomo|clash|zero/i.test(x.name));
@@ -1212,6 +1340,7 @@ function resolveTurnFile(threadId, turnId, idx) {
   return f ? f.path : null;
 }
 function sendLocalFile(res, full, inline, nameHint) {
+  if (!exposedFile(full))return false;
   let st;
   try { st = fs.statSync(full); if (!st.isFile()) return false; } catch (e) { return false; }
   const fn = nameHint || path.basename(full);
@@ -1222,7 +1351,7 @@ function sendLocalFile(res, full, inline, nameHint) {
   const headers = { 'Content-Type': type, 'Content-Length': st.size, 'Content-Disposition': disp, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
   if (ext === '.svg') headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'";
   res.writeHead(200, headers);
-  fs.createReadStream(full).pipe(res);
+  const stream=fs.createReadStream(full);stream.on('error',()=>res.destroy());res.once('close',()=>stream.destroy());stream.pipe(res);
   return true;
 }
 
@@ -1257,15 +1386,46 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' });
       res.end(fs.readFileSync(f)); return;
     }
-    if (req.method === 'GET' && u.pathname === '/health') { json(res, 200, { ok: true, ready: appReady, pid: process.pid }); return; }
+    if (req.method === 'GET' && u.pathname === '/health') {
+      const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+      json(res, 200, { ok: true, ready: appReady, pid: process.pid, version: '1.9.0', liveSync:1, ...(local ? { pairPort: pairServer.address()?.port } : {}) }); return;
+    }
     if (req.method === 'GET' && u.pathname === '/pair-info') {
       if (!tokenOk(req, u)) { json(res, 401, { ok: false, error: '需先在电脑本机配对' }); return; }
       pairingInfo(res); return;
     }
 
+    if (req.headers[deviceHeader] && u.pathname.startsWith('/api/')) deviceAuth.check(req);
+    if (req.method === 'GET' && u.pathname === '/api/connect/probe') {
+      const proof = connections.devices.probe(u.searchParams.get('id'), u.searchParams.get('nonce'));
+      json(res, 200, { ok: true, proof, ready: appReady }); return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/connect/claim') {
+      json(res, 200, connections.tickets.claim(await readBody(req, 4096))); return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/connect/answer') {
+      json(res, 200, connections.answer((await readBody(req, 8192)).code, req.deviceId || '')); return;
+    }
     if (u.pathname.startsWith('/api/')) {
       if (!tokenOk(req, u)) { json(res, 401, { ok: false, error: 'unauthorized', code: 'BAD_TOKEN' }); return; }
 
+      if (req.method === 'GET' && u.pathname === '/api/connection') {
+        json(res, 200, { ok: true, ready: appReady, serverTime: Date.now(), cursor: events.cursor, currentThreadId: state.currentThreadId }); return;
+      }
+      if (req.method === 'POST' && u.pathname === '/api/connect/offer') {
+        const body = await readBody(req, 1024);
+        if (!req.deviceId) throw problem(401, '请使用新版配对');
+        const offer = await connections.create({ p2p: true, stun: body.stun === true }, req.deviceId);
+        offer.proof = mac(connections.devices.keyHash(req.deviceId), 'offer:' + req.deviceNonce + ':' + offer.code);
+        json(res, 200, offer); return;
+      }
+      const taskPath = /^\/api\/tasks\/([a-zA-Z0-9_-]{16,96})\/(status|events)$/.exec(u.pathname);
+      if (req.method === 'GET' && taskPath) {
+        const task = tasks.get(taskPath[1]);
+        if (!task) throw problem(404, '未找到提交记录，请核对会话后再操作');
+        const tail = taskPath[2] === 'events' ? tasks.events(task, events, u.searchParams.get('after')) : {};
+        json(res, 200, { ok: true, task, ...tail }); return;
+      }
       if (req.method === 'GET' && u.pathname === '/api/state') {
         json(res, 200, { ok: true, ...await currentSnapshot() }); return;
       }
@@ -1276,28 +1436,62 @@ const server = http.createServer(async (req, res) => {
         json(res, 200, await changeArchive(await readBody(req))); return;
       }
       if (req.method === 'GET' && u.pathname === '/api/events') {
+        if (u.searchParams.get('poll') === '1') {
+          // A bounded fallback for an open event stream buffered by the network. No thread/read or task mutation.
+          const cursor = u.searchParams.get('after');
+          const replay = (state.currentThreadId || '') === (u.searchParams.get('threadId') || '') ? events.after(cursor) : null;
+          const frames = [];
+          let bytes = 0;
+          for (const record of replay || []) {
+            if (frames.length && (bytes + record.size > 256 * 1024 || frames.length >= 128)) break;
+            const [name, data, id] = record.frame.split('\n');
+            frames.push({ type:name.slice(7), data:data.slice(6), id:id.slice(4) });
+            bytes += record.size;
+          }
+          json(res,200,{ok:true,reset:!replay,more:!!replay && replay.length > frames.length,frames}); return;
+        }
         req.socket.setNoDelay(true); req.socket.setKeepAlive(true, 15000);
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
         res.flushHeaders();
         res.write('retry: 1500\n\n');
-        const hb = setInterval(() => { if (!res.destroyed) res.write(': ping\n\n'); }, 15000);
+        const live = u.searchParams.get('live') === '1';
+        res.lastLiveWrite = Date.now();
+        const hb = setInterval(() => {
+          if (res.destroyed || res.writableNeedDrain) return;
+          const active = pendingSend || isRunning(state.currentThreadId);
+          if (!live || Date.now() - res.lastLiveWrite >= (active ? 145 : 665)) { res.write(': ping\n\n'); res.lastLiveWrite = Date.now(); }
+        }, live ? 200 : 15000);
         hb.unref();
         res.once('close', () => { clearInterval(hb); clients.delete(res); });
-        const snapshot = await currentSnapshot();
-        if (res.destroyed) return;
-        res.write('event: init\ndata: ' + JSON.stringify(snapshot) + '\n\n');
+        const key = req.headers['x-token'] || u.searchParams.get('t') || '';
+        res.deviceId = req.deviceId || digest(key).slice(0, 16);
+        const cursor = req.headers['last-event-id'] || u.searchParams.get('after');
+        const replay = events.after(cursor);
+        if (replay && (u.searchParams.get('threadId') || '') === (state.currentThreadId || '')) {
+          for (const record of replay) res.write(record.frame);
+          res.write(events.frame('resumed', { liveSync:1, ready: appReady, currentThreadId: state.currentThreadId }));
+        } else {
+          const snapshot = await currentSnapshot();
+          if (res.destroyed || !tokenOk(req, u)) { res.end(); return; }
+          res.write(events.frame('init', snapshot));
+        }
         clients.add(res);
         return;
       }
       if (req.method === 'POST' && u.pathname === '/api/send') {
         const body = await readBody(req);
+        const requestId = body.requestId ?? crypto.randomBytes(16).toString('hex');
+        const prior = tasks.get(requestId);
+        if (prior) { json(res, 200, { ok: true, duplicate: true, task: prior, threadId: prior.threadId }); return; }
         assertSelection(body);
         assertWritable(state.currentThreadId);
         const text = String(body.text || '').trim();
         if (!text) throw problem(400, '消息为空');
         if (pendingSend) throw problem(409, '消息正在提交，请稍候');
+        tasks.begin(requestId, state.currentThreadId || '', events.cursor);
         pendingSend = true;
-        try { json(res, 200, await sendMessage(text)); }
+        try { json(res, 200, { ...await sendMessage(text, requestId), requestId }); }
+        catch (err) { tasks.finish(requestId, err.status && err.status < 500 ? 'rejected' : 'unknown'); throw err; }
         finally { pendingSend = false; }
         return;
       }
@@ -1355,7 +1549,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'GET' && u.pathname === '/api/library') {
         try {
-          const items = buildLibrary(u.searchParams.get('refresh') === '1');
+          const items = await buildLibrary(u.searchParams.get('refresh') === '1');
           json(res, 200, { ok: true, cwd: state.cwd, items, updatedAt: Date.now() });
         } catch (e) { json(res, 500, { ok: false, error: String(e.message || e) }); }
         return;
@@ -1401,7 +1595,7 @@ const server = http.createServer(async (req, res) => {
           target = path.join(dir, base + '-' + Date.now() + ext);
           safe = path.basename(target);
         }
-        try { fs.writeFileSync(target, buf); } catch (e) { json(res, 500, { ok: false, error: '保存失败：' + String(e.message || e) }); return; }
+        try { fs.writeFileSync(target, buf, {flag:'wx',mode:0o600}); libraryCache.at=0; } catch (e) { json(res, 500, { ok: false, error: '保存失败：' + String(e.message || e) }); return; }
         json(res, 200, { ok: true, path: target, rel: 'chat-uploads/' + safe, name: safe, size: buf.length, isImage: IMG_EXT.has(path.extname(safe).toLowerCase()) });
         return;
       }
@@ -1439,26 +1633,45 @@ const server = http.createServer(async (req, res) => {
     }
     json(res, 404, { ok: false, error: 'not found' });
   } catch (e) {
-    if (!e.status) log('http err', String(e && e.stack || e));
+    if (!e.status) log('http request failed', e.code || e.name || 'unknown');
     if (!res.headersSent) json(res, e.status || 500, { ok: false, error: e.status ? e.message : '处理请求失败，请稍后重试', code: e.code || undefined });
     else res.destroy();
   }
 });
 
 // This listener is never forwarded. A loopback source alone is ambiguous with SSH tunneling.
-const pairServer = http.createServer((req, res) => {
+const pairServer = http.createServer(async (req, res) => {
   const host = req.headers.host?.toLowerCase();
   const port = pairServer.address()?.port;
-  if (!['127.0.0.1:' + port, 'localhost:' + port].includes(host) || req.method !== 'GET') {
+  if (!['127.0.0.1:' + port, 'localhost:' + port].includes(host) || !['GET','POST'].includes(req.method)) {
     json(res, 403, { ok: false, error: '请在电脑本机打开配对页' }); return;
   }
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
   const filename = req.url.split('?')[0];
-  if (filename === '/pair-info') return pairingInfo(res);
+  if (req.method === 'POST') {
+    if (req.headers['x-codex-pair'] !== '2' || (req.headers.origin && req.headers.origin !== 'http://' + host)) return json(res, 403, { ok: false });
+    try { return json(res, 200, await connections.management(filename, await readBody(req, 8192))); }
+    catch (err) { return json(res, err.status || 500, { ok: false, error: err.status ? err.message : '配对失败，请重新生成' }); }
+  }
+  if (filename === '/pair-info') return pairingInfo(res, true);
+  if (filename === '/relay-guide' || filename === '/relay-admin') {
+    try {
+      const {renderGuide}=require('./desktop/connection/relay-guide');
+      const html=renderGuide({admin:filename==='/relay-admin'});
+      res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
+      res.end(html);
+    } catch {json(res,404,{ok:false,error:'本机教程不完整，请重新解压完整电脑包'});}
+    return;
+  }
   const pages = new Map([['/', 'pair.html'], ['/pair', 'pair.html'], ['/qrcode.js', 'qrcode.js'], ['/codex-icon.png', 'codex-icon.png']]);
+  if (/^\/docs\/images\/relay-[a-z-]+\.png$/.test(filename)) pages.set(filename,filename.slice(1));
+  pages.set('/pairing-ui.js', 'desktop/connection/pairing-ui.js');
+  if (filename === '/jsQR.js') {
+    try { pages.set('/jsQR.js', path.relative(DIR, require.resolve('jsqr'))); } catch {}
+  }
   const file = pages.get(filename);
   if (!file) return json(res, 404, { ok: false });
   fs.readFile(path.join(DIR, file), (err, data) => {
@@ -1467,9 +1680,9 @@ const pairServer = http.createServer((req, res) => {
     res.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': type }); res.end(data);
   });
 });
-function pairingInfo(res) {
-  json(res, 200, { ok: true, token: state.token, port: server.address()?.port || PORT,
-    ips: primaryLanIps(), remote: config.remoteAddress(dataDir), ready: appReady, fragment: true });
+function pairingInfo(res, local = false) {
+  json(res, 200, { ok: true, port: server.address()?.port || PORT, ips: primaryLanIps(), ready: appReady,
+    ...(local ? { relayStatus: connections.relay.publicStatus(), remote: connections.relay.address(), stun: !!connections.stun.length, accepted: [...connections.tickets.accepted.keys()], devices: connections.devices.publicList(), pending: [...connections.tickets.pending.keys()] } : {}) });
 }
 function listen(socket, port, host) {
   return new Promise((resolve, reject) => {
@@ -1482,7 +1695,8 @@ async function start() {
   let pairPort;
   try { pairPort = await listen(pairServer, PAIR_PORT, '127.0.0.1'); }
   catch (e) { server.close(); throw e; }
-  watchDesktop();
+  connections.relay.restore();
+  watchDesktop(); liveDesktop.start();
   log('API listening', HOST, httpPort);
   log('Pair locally at http://127.0.0.1:' + pairPort + '/pair');
   if (options.rpc) { appReady = true; modelCache = options.models || []; }
@@ -1490,7 +1704,8 @@ async function start() {
   return { httpPort, pairPort };
 }
 async function close() {
-  closing = true;
+  closing = true; liveDesktop.close();
+  connections.close();
   clearInterval(poll); clearTimeout(pendingRefresh);
   dbWatcher?.close(); fs.unwatchFile(CONFIG_FILE);
   for (const t of T.values()) { clearLive(t); clearTimeout(t.releaseTimer); }
