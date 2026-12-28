@@ -10,7 +10,6 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.HorizontalScrollView;
 import java.util.Locale;
 import android.app.Dialog;
-import android.app.DownloadManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -65,8 +64,6 @@ import java.io.FileNotFoundException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -118,7 +115,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
 
     // 连接与状态
-    private String baseUrl = "", token = "", themeMode = "dark";
+    private String baseUrl = "", themeMode = "dark";
     private boolean online, ready, sseStarted, selecting, foreground, following = true;
     private String connectionIssue = "";
     private int snapshotVersion, eventRevision, modelRevision;
@@ -126,8 +123,25 @@ public class MainActivity extends Activity {
     private final Runnable checkExternal = this::refreshReadOnly;
     private final Runnable checkBridge = () -> { if (foreground && online && !ready) loadState(); };
     private volatile boolean destroyed;
-    private PairingLink connection;
-    private volatile HttpURLConnection sseConn;
+    private ConnectionManager connection;
+    private volatile RemoteResponse sseConn;
+    private String eventCursor = "";
+    private volatile long lastWire, lastResponseAt;
+    private boolean liveSync, checkingTail, resettingTimeline;
+    private int tailFailures, visibleItems = 64;
+    private long lastTailCheck, lastDeltaAt, activitySince;
+    private String activityKey = "";
+    private final Runnable checkLive = this::watchLive;
+    private final Runnable elapsedTick = this::tickActivity;
+    private volatile int sseRun;
+    private int failedAttempts;
+    private final Runnable reconnectStream = this::startSse;
+    private final Runnable taskCheck = this::recoverTask;
+    private boolean checkingTask;
+    private PendingTasks pendingTasks;
+    private final Map<String,Runnable> acceptedDrafts = new HashMap<>();
+    private final ExecutorService downloads = Executors.newSingleThreadExecutor();
+    private String pendingDownloadPath, pendingDownloadName;
     private JSONObject stateObj = new JSONObject();
     private JSONObject curThread = null;
     private JSONArray modelsArr = new JSONArray();
@@ -202,6 +216,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("codex_mobile", MODE_PRIVATE);
+        pendingTasks = new PendingTasks(prefs.getStringSet(PendingTasks.KEY,null),
+                prefs.getString("pendingRequest",""),prefs.getString("pendingOwner",""));
         if (savedInstanceState != null) {
             pickerTarget = savedInstanceState.getString("pickOwner", "");
             String path = savedInstanceState.getString("capture");
@@ -209,10 +225,10 @@ public class MainActivity extends Activity {
         }
         themeMode = prefs.getString("theme", "dark");
         applyColorSet();
-        connection = PairingLink.parse(prefs.getString("url", null));
-        if (connection != null) {
-            baseUrl = connection.origin;
-            token = connection.token;
+        DeviceProfile profile = DeviceProfile.load(prefs);
+        if (profile != null) {
+            baseUrl = profile.primary();
+            connection = new ConnectionManager(this, prefs, profile, () -> ui.post(this::routeChanged));
             buildUi();
             loadState();
         } else {
@@ -223,10 +239,11 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
-        scheduleStatusCheck();
+        scheduleStatusCheck(); tickActivity();
     }
     @Override protected void onPause() {
         foreground = false;
+        ui.removeCallbacks(checkLive); ui.removeCallbacks(elapsedTick);
         ui.removeCallbacks(checkExternal);
         ui.removeCallbacks(checkBridge);
         super.onPause();
@@ -243,7 +260,9 @@ public class MainActivity extends Activity {
         destroyed = true;
         ui.removeCallbacksAndMessages(null);
         closeSheet();
-        try { if (sseConn != null) sseConn.disconnect(); } catch (Exception ignored) {}
+        ++sseRun;
+        if (connection != null) connection.close();
+        downloads.shutdownNow();
         stopSpeech();
         uploads.shutdownNow();
         images.shutdownNow();
@@ -467,15 +486,22 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_SCAN && resultCode == RESULT_OK && data != null) {
             String url = data.getStringExtra(PairingActivity.URL_EXTRA);
-            if (PairingLink.parse(url) != null) openPairing(url);
+            if (PairingCode.normalize(url) != null) openPairing(url);
             else toast("二维码内容不是可用的配对地址");
             return;
         }
         if (requestCode == REQ_PAIR && resultCode == RESULT_OK && data != null) {
-            PairingLink verified = PairingLink.parse(data.getStringExtra(PairingActivity.URL_EXTRA));
-            if (verified == null) return;
-            // New Activity, new SSE owner. Never mix callbacks or history from two computers.
-            prefs.edit().putString("url", verified.savedUrl()).apply();
+            String encoded = data.getStringExtra(PairingActivity.PROFILE_EXTRA);
+            DeviceProfile profile = DeviceProfile.parse(encoded);
+            PairingLink legacy = PairingLink.parse(data.getStringExtra(PairingActivity.URL_EXTRA));
+            if (profile == null && legacy == null) return;
+            SharedPreferences.Editor editor = prefs.edit();
+            DeviceProfile.clearOptions(editor);
+            if (profile != null) editor.putString("pairedDevice", encoded);
+            else editor.putString("url",legacy.savedUrl()).putString("legacyNetwork",data.getStringExtra(PairingActivity.NETWORK_EXTRA));
+            if (data.getBooleanExtra(PairingActivity.RELAY_EXTRA,false)) editor.putBoolean("relayAllowed",true);
+            editor.apply();
+            if(connection!=null)connection.close();
             recreate();
             return;
         }
@@ -515,8 +541,9 @@ public class MainActivity extends Activity {
     }
 
     // ==================== 网络层 ====================
-    private String withToken(String path) {
-        return baseUrl + path + (path.contains("?") ? "&" : "?") + "t=" + enc(token);
+    private String resourcePath(String path) {
+        if (!path.startsWith("/api/")) throw new IllegalArgumentException("无效的文件路径");
+        return path;
     }
 
     private interface JsonCb { void onOk(JSONObject j); void onErr(String msg); }
@@ -530,36 +557,19 @@ public class MainActivity extends Activity {
     }
 
     private void request(String method, String path, Object body, JsonCb cb) {
-        HttpURLConnection conn = null;
         try {
-            conn = connection.open(path);
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(60000);
-            conn.setRequestMethod(method);
-            conn.setRequestProperty("Accept", "application/json");
-            if (body != null) {
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                byte[] out = body instanceof byte[] ? (byte[]) body : body.toString().getBytes(StandardCharsets.UTF_8);
-                conn.setFixedLengthStreamingMode(out.length);
-                try (OutputStream os = conn.getOutputStream()) { os.write(out); }
+            byte[] payload = body == null ? null : body instanceof byte[] ? (byte[])body : PairingCode.utf8(body.toString());
+            if ((payload == null) != "GET".equals(method)) throw new java.io.IOException();
+            try (RemoteResponse response = connection.open(path, payload, path.startsWith("/api/events?poll=1") ? 1800 : 60000)) {
+                JSONObject json = response.json(24 * 1024 * 1024);
+                if (response.status != 200 || !json.optBoolean("ok",true)) {
+                    final String reason = response.status == 401 || response.status == 403 ? "设备验证失败，请核对配对、时间与中继设置" : json.optString("error", "电脑返回 HTTP " + response.status);
+                    ui.post(() -> { if (!destroyed) cb.onErr(reason); });
+                } else ui.post(() -> { if (!destroyed) cb.onOk(json); });
             }
-            int code = conn.getResponseCode();
-            if (code >= 300 && code < 400) { ui.post(() -> { if (!destroyed) cb.onErr("地址已变更，请重新粘贴配对链接"); }); return; }
-            if (code == 401 || code == 403) { ui.post(() -> { if (!destroyed) cb.onErr("配对已失效，请在更多里重新粘贴配对链接"); }); return; }
-            InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            String txt = readAll(is);
-            JSONObject j = txt.isEmpty() ? new JSONObject() : new JSONObject(txt);
-            if (code >= 400 || j.optBoolean("ok", true) == false) {
-                final String err = j.optString("error", "HTTP " + code);
-                ui.post(() -> { if (!destroyed) cb.onErr(err); });
-                return;
-            }
-            ui.post(() -> { if (!destroyed) cb.onOk(j); });
-        } catch (Exception e) {
-            ui.post(() -> { if (!destroyed) cb.onErr("无法连接电脑，请检查网络或在更多里更换配对链接"); });
-        } finally {
-            if (conn != null) conn.disconnect();
+        } catch (Exception | LinkageError e) {
+            String message = connection != null && !connection.problem.isEmpty() ? connection.problem : "未收到电脑响应，请检查连接设置";
+            ui.post(() -> { if (!destroyed) cb.onErr(message); });
         }
     }
 
@@ -573,7 +583,7 @@ public class MainActivity extends Activity {
     }
 
     private void loadState() {
-        if (destroyed) return;
+        if (destroyed || connection!=null && connection.paused()) return;
         ui.removeCallbacks(retryConnect);
         final int ticket = ++snapshotVersion, revision = eventRevision;
         apiGet("/api/state", new JsonCb() {
@@ -582,8 +592,13 @@ public class MainActivity extends Activity {
                 // An in-flight HTTP snapshot may predate a complete SSE selection or new deltas.
                 if (revision != eventRevision && online) { scheduleStatusCheck(); return; }
                 if (j.optJSONObject("state") == null) { onErr("电脑没有返回有效状态"); return; }
+                if (!sseStarted || LiveCursor.valid(value(j,"cursor",""))) eventCursor = value(j, "cursor", "");
+                liveSync = j.optInt("liveSync",0) >= 1;
+                resettingTimeline = false;
                 showSnapshot(j);
+                failedAttempts = 0;
                 startSse();
+                recoverTask();
                 refreshThreads();
             }
             @Override public void onErr(String msg) {
@@ -592,7 +607,10 @@ public class MainActivity extends Activity {
                 if (baseUrl.isEmpty()) { showWelcome(msg); return; }
                 if (!sseStarted || !online) {
                     disconnected(msg);
-                    ui.postDelayed(retryConnect, 4500);
+                    if (!sseStarted && connection != null && connection.automatic()) {
+                        connection.retries++;
+                        ui.postDelayed(retryConnect, ConnectionManager.backoff(failedAttempts++));
+                    }
                 } else { toast(msg); scheduleStatusCheck(); }
             }
         });
@@ -600,6 +618,7 @@ public class MainActivity extends Activity {
     private void disconnected(String msg) {
         online = false;
         connectionIssue = msg;
+        ui.removeCallbacks(checkLive);
         ui.removeCallbacks(checkExternal);
         ui.removeCallbacks(checkBridge);
         updateBusy();
@@ -629,8 +648,58 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(checkExternal);
         ui.removeCallbacks(checkBridge);
         if (destroyed || !foreground || !online) return;
-        if (!ready) ui.postDelayed(checkBridge, 5000);
-        else if (!isArchived() && isReadOnly()) ui.postDelayed(checkExternal, 5000);
+        ui.removeCallbacks(checkLive);
+        if (!ready) ui.postDelayed(checkBridge, 1000);
+        else if (!isArchived() && isReadOnly() && (!liveSync || curThread==null || !curThread.optBoolean("externalBusy"))) ui.postDelayed(checkExternal, 650);
+        if (connection != null && liveSync) ui.postDelayed(checkLive, 125);
+    }
+    private static long nowMs() { return android.os.SystemClock.elapsedRealtime(); }
+    private void resetTimeline() {
+        if (destroyed || resettingTimeline || connection==null || connection.paused()) return;
+        resettingTimeline=true; eventCursor="";
+        routeChanged();
+    }
+    // The normal path is push. Only a stalled stream uses bounded GETs, never a task submission.
+    private long silenceLimit() { return watchingTask() || sending ? 360 : 925; }
+    private void watchLive() {
+        ui.removeCallbacks(checkLive);
+        if (destroyed || !foreground || !online || !liveSync || connection==null || connection.paused()) return;
+        ui.postDelayed(checkLive,100);
+        long now=nowMs();
+        if (!sseStarted || checkingTail || selecting || !LiveCursor.valid(eventCursor) || now-lastWire < silenceLimit() || now-lastTailCheck < 215) return;
+        final int run=sseRun, version=selectionVersion;
+        final String cursor=eventCursor, owner=currentThreadId;
+        checkingTail=true; lastTailCheck=now;
+        apiGet("/api/events?poll=1&after="+enc(cursor)+"&threadId="+enc(owner),new JsonCb(){
+            private boolean current(){return run==sseRun && !destroyed && version==selectionVersion && owner.equals(currentThreadId);}
+            public void onOk(JSONObject j){
+                if(run!=sseRun)return;
+                checkingTail=false;
+                if(!current() || !foreground || selecting)return;
+                tailFailures=0; lastResponseAt=nowMs();
+                JSONArray frames=j.optJSONArray("frames");
+                if(j.optBoolean("reset") || frames==null){if(cursor.equals(eventCursor))resetTimeline();return;}
+                for(int i=0;i<frames.length() && run==sseRun;i++){
+                    JSONObject f=frames.optJSONObject(i);
+                    if(f==null || !LiveCursor.valid(f.optString("id"))){resetTimeline();return;}
+                    receiveEvent(f.optString("type"),f.optString("data"),f.optString("id"));
+                }
+                if(j.optBoolean("more") && current()){lastTailCheck=0;ui.removeCallbacks(checkLive);ui.post(checkLive);}
+            }
+            public void onErr(String message){
+                if(run!=sseRun)return;
+                checkingTail=false;
+                if(current() && nowMs()-lastWire>=silenceLimit() && ++tailFailures>=2 && connection.automatic())connection.reset(false);
+            }
+        });
+    }
+    private void receiveEvent(String name,String payload,String seq){
+        int action=LiveCursor.action(eventCursor,seq,name);
+        if(action==LiveCursor.IGNORE)return;
+        if(action==LiveCursor.RESET){resetTimeline();return;}
+        if("init".equals(name)||"resumed".equals(name))failedAttempts=0;
+        eventCursor=LiveCursor.valid(seq)?seq:"";
+        if(!handleSse(name,payload) && liveSync)resetTimeline();
     }
     private void refreshReadOnly() {
         if (!online || destroyed || !foreground || !isReadOnly() || isArchived()) return;
@@ -689,56 +758,144 @@ public class MainActivity extends Activity {
 
     // ==================== SSE 实时流 ====================
     private void startSse() {
-        if (sseStarted) return;
+        if (destroyed || connection == null || connection.paused() || sseStarted) return;
+        ui.removeCallbacks(reconnectStream);
         sseStarted = true;
-        Thread t = new Thread(() -> {
-            while (!destroyed) {
-                try {
-                    sseConn = connection.open("/api/events");
-                    sseConn.setConnectTimeout(8000);
-                    sseConn.setReadTimeout(45000); // Bridge heartbeat every 15 s.
-                    sseConn.setRequestProperty("Accept", "text/event-stream");
-                    sseConn.setRequestProperty("Cache-Control", "no-cache");
-                    if (sseConn.getResponseCode() != 200 || sseConn.getContentType() == null
-                            || !sseConn.getContentType().startsWith("text/event-stream")) throw new java.io.IOException();
-                    BufferedReader br = new BufferedReader(new InputStreamReader(sseConn.getInputStream(), StandardCharsets.UTF_8));
-                    String line; String ev = null; StringBuilder data = new StringBuilder();
-                    while (!destroyed && (line = br.readLine()) != null) {
-                        if (line.startsWith("event:")) ev = line.substring(6).trim();
-                        else if (line.startsWith("data:")) data.append(line.substring(5).trim());
-                        else if (line.isEmpty()) {
-                            if (ev != null && data.length() > 0) {
-                                final String fev = ev, fdata = data.toString();
-                                ui.post(() -> handleSse(fev, fdata));
-                            }
-                            ev = null; data.setLength(0);
+        final int run = ++sseRun;
+        final String cursor = eventCursor, owner = currentThreadId;
+        lastWire=nowMs(); lastTailCheck=0; tailFailures=0; checkingTail=false;
+        final String path = "/api/events?live=1" + (cursor.isEmpty() ? "" : "&after=" + enc(cursor) + "&threadId=" + enc(owner));
+        io.execute(() -> {
+            RemoteTransport route = null;
+            RemoteResponse response = null;
+            try {
+                route = connection.route();
+                if (destroyed || run != sseRun) return;
+                response = route.open(path, null, 45000);
+                if (destroyed || run != sseRun || response.status != 200 || !response.type.startsWith("text/event-stream")) return;
+                sseConn = response;
+                BufferedReader br = new BufferedReader(new InputStreamReader(response.stream, StandardCharsets.UTF_8));
+                String line, event = null, id = "";StringBuilder data = new StringBuilder();
+                while (!destroyed && run == sseRun && (line = br.readLine()) != null) {
+                    if(run!=sseRun || destroyed)return;
+                    lastWire=nowMs(); lastResponseAt=lastWire;
+                    if (line.startsWith("event:")) event = line.substring(6).trim();
+                    else if (line.startsWith("id:")) id = line.substring(3).trim();
+                    else if (line.startsWith("data:")) {
+                        if (data.length() > 0) data.append('\n');
+                        data.append(line.substring(5).trim());
+                        if (data.length() > 24*1024*1024) throw new java.io.IOException();
+                    } else if (line.isEmpty()) {
+                        if (event != null && data.length() > 0) {
+                            final String name=event, payload=data.toString(), seq=id;
+                            ui.post(() -> {
+                                if (destroyed || run != sseRun) return;
+                                receiveEvent(name,payload,seq);
+                            });
                         }
+                        event=null;id="";data.setLength(0);
                     }
-                } catch (Exception e) {
-                    // 断线重连
-                } finally {
-                    try { if (sseConn != null) sseConn.disconnect(); } catch (Exception ignored) {}
                 }
-                ui.post(() -> { if (!destroyed) disconnected("与电脑的连接已中断"); });
-                if (!destroyed) { try { Thread.sleep(1800); } catch (InterruptedException ignored) {} }
+            } catch (Exception | LinkageError ignored) {
+            } finally {
+                if (response != null) response.close();
+                if (response != null && sseConn == response) sseConn=null;
+                final RemoteTransport finished=route;
+                ui.post(() -> {
+                    if (destroyed || run != sseRun) return;
+                    sseStarted=false;
+                    connection.streamFailed(finished);
+                    disconnected(connection.problem.isEmpty()?"与电脑的连接已中断":connection.problem);
+                    if (connection.automatic()) ui.postDelayed(reconnectStream,ConnectionManager.backoff(failedAttempts++));
+                });
             }
         });
-        t.setDaemon(true);
-        t.start();
     }
 
-    private void handleSse(String ev, String data) {
-        if (destroyed) return;
+    private void routeChanged() {
+        if (destroyed || connection == null) return;
+        ++sseRun; ++snapshotVersion; ++loadVersion; failedAttempts = 0; checkingTail=false; tailFailures=0;
+        final RemoteResponse previous=sseConn; sseConn=null; sseStarted=false;
+        if (previous!=null) io.execute(previous::close);
+        ui.removeCallbacks(retryConnect); ui.removeCallbacks(reconnectStream);
+        if (connection.paused()) { disconnected("自动重连已关闭，请点「重新连接」"); return; }
+        disconnected("正在重新验证电脑");
+        if (eventCursor.isEmpty()) loadState(); else startSse();
+    }
+    private void persistTasks(){
+        DeviceProfile active=DeviceProfile.load(prefs);
+        if(active==null || connection==null || !active.id().equals(connection.device.id()))return;
+        prefs.edit().putStringSet(PendingTasks.KEY,pendingTasks.snapshot()).remove("pendingRequest").remove("pendingOwner").apply();
+    }
+    private void accepted(String request){
+        Runnable clear=acceptedDrafts.remove(request);
+        if(clear!=null)clear.run();
+    }
+    private void recoverTask() {
+        ui.removeCallbacks(taskCheck);
+        if (destroyed || connection==null || connection.paused() || !online || sending || checkingTask || connection.device.legacy!=null) return;
+        final String request=pendingTasks.forStatus(currentThreadId), screen=currentThreadId;
+        if (request==null) return;
+        if(isBusy() && liveSync && nowMs()-lastDeltaAt<650 && !pendingTasks.isUncertain(request)){
+            ui.postDelayed(taskCheck, 700);return;
+        }
+        checkingTask=true;
+        apiGet("/api/tasks/"+request+"/status", new JsonCb(){
+            private void checked(){
+                checkingTask=false;
+                if(!screen.equals(currentThreadId))ui.post(taskCheck);
+            }
+            @Override public void onOk(JSONObject data) {
+                checked();
+                JSONObject task=data.optJSONObject("task");
+                String owner=value(task,"threadId",""), state=value(task,"status","unknown");
+                if(!request.equals(value(task,"requestId","")) || "unknown".equals(state)){uncertain(request);return;}
+                if(!pendingTasks.confirm(request,owner)){uncertain(request);return;}
+                if("running".equals(state)||"submitting".equals(state)){
+                    if("running".equals(state))accepted(request);
+                    persistTasks();
+                    if(online && !owner.isEmpty() && owner.equals(currentThreadId) && !isBusy()) ui.postDelayed(retryConnect,180);
+                    if(screen.equals(currentThreadId))ui.postDelayed(taskCheck,900);
+                    return;
+                }
+                if(!"completed".equals(state) && !"failed".equals(state) && !"interrupted".equals(state) && !"rejected".equals(state)){
+                    uncertain(request);return;
+                }
+                if("completed".equals(state))accepted(request);
+                acceptedDrafts.remove(request);
+                pendingTasks.finish(request);persistTasks();
+                if(online && !owner.isEmpty() && owner.equals(currentThreadId)) loadState();
+            }
+            @Override public void onErr(String reason){checked();uncertain(request);}
+        });
+    }
+    private void uncertain(String request){
+        if(pendingTasks.markUncertain(request) && request.equals(pendingTasks.forStatus(currentThreadId))){
+            toast("上次提交结果未确认，未自动重发。请检查电脑上的任务。");
+        }
+    }
+    private boolean handleSse(String ev, String data) {
+        if (destroyed) return false;
         try {
             JSONObject d = new JSONObject(data);
-            if (d.has("threadId") && currentThreadId.equals(value(d, "threadId", "")) && !"notice".equals(ev)) ++eventRevision;
+            if (d.has("liveSync") && ("init".equals(ev)||"resumed".equals(ev))) liveSync=d.optInt("liveSync",0)>=1;
+            if (d.has("threadId") && currentThreadId.equals(value(d, "threadId", "")) && !"notice".equals(ev)) {
+                ++eventRevision;
+                if ("delta".equals(ev) || "item".equals(ev) || "turn".equals(ev)) lastDeltaAt=nowMs();
+            }
             switch (ev) {
+                case "resumed":
+                    if (!currentThreadId.equals(value(d,"currentThreadId",""))) { eventCursor=""; loadState(); break; }
+                    online=true; ready=d.optBoolean("ready",ready); connectionIssue="";
+                    updateBusy();refreshThreads();scheduleStatusCheck();recoverTask();
+                    break;
                 case "init":
-                    if (d.optJSONObject("state") == null) break;
+                    if (d.optJSONObject("state") == null) return false;
                     ++snapshotVersion;
                     ++eventRevision;
                     ui.removeCallbacks(retryConnect);
                     showSnapshot(d);
+                    recoverTask();
                     if (stateObj.optJSONArray("archived") == null) refreshThreads();
                     break;
                 case "bridge":
@@ -790,11 +947,13 @@ public class MainActivity extends Activity {
                 case "turn":
                     if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
                         curThread.put("busy", d.optBoolean("busy", false));
+                        if(d.has("turnId"))curThread.put("turnId",d.optString("turnId"));
+                        if(d.has("startedAt"))curThread.put("startedAt",d.optLong("startedAt"));
                         if (d.has("error")) { if (d.isNull("error")) curThread.remove("error"); else curThread.put("error", d.optString("error")); }
                         if (d.optBoolean("busy", false)) { following = true; curThread.put("liveFiles", new JSONArray()); }
                         renderMessages();
                         updateBusy();
-                        if (!d.optBoolean("busy", false)) refreshThreads();
+                        if (!d.optBoolean("busy", false)) { refreshThreads(); recoverTask(); }
                     }
                     break;
                 case "item":
@@ -810,14 +969,19 @@ public class MainActivity extends Activity {
                     break;
                 case "delta":
                     if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
-                        JSONObject it = findItem(curThread, d.optString("itemId"));
-                        if (it != null) {
-                            String field = d.optString("field", "text");
-                            String delta = d.optString("delta", "");
-                            if ("output".equals(field)) it.put("output", it.optString("output") + delta);
-                            else it.put("text", it.optString("text") + delta);
-                            queueDelta(it);
+                        String id = value(d,"itemId","");
+                        if (id.isEmpty()) return false;
+                        JSONObject it = findItem(curThread, id);
+                        if (it == null) {
+                            String kind = value(d,"kind","assistant");
+                            if (!"assistant".equals(kind) && !"command".equals(kind) && !"reasoning".equals(kind)) return false;
+                            it = new JSONObject().put("id",id).put("kind",kind).put("turnId",value(d,"turnId",""));
+                            if ("command".equals(kind)) it.put("status","inProgress");
+                            upsertItem(curThread,it);scheduleRender();
                         }
+                        String field = "output".equals(d.optString("field")) ? "output" : "text";
+                        it.put(field,it.optString(field,"")+d.optString("delta",""));
+                        queueDelta(it);
                     }
                     break;
                 case "livefiles":
@@ -840,7 +1004,8 @@ public class MainActivity extends Activity {
                     break;
                 default: break;
             }
-        } catch (Exception ignored) {}
+            return true;
+        } catch (Exception ignored) { return false; }
     }
 
     private JSONObject findItem(JSONObject thread, String id) {
@@ -901,7 +1066,7 @@ public class MainActivity extends Activity {
             e.setLayoutParams(llpMargin(WRAP, WRAP, 0, 18, 0, 0));
             box.addView(e);
         }
-        TextView link = textView("粘贴配对链接", 16, cBg, true);
+        TextView link = textView("粘贴连接码或链接", 16, cBg, true);
         link.setGravity(Gravity.CENTER);
         link.setBackground(roundBg(cTx, 26, 0));
         link.setOnClickListener(v -> openPairing(null));
@@ -912,10 +1077,15 @@ public class MainActivity extends Activity {
         scan.setLayoutParams(llpMargin(link.getLayoutParams().width, dp(52), 0, 12, 0, 0));
         scan.setOnClickListener(v -> startScan());
         box.addView(scan);
-        TextView tip = textView("在电脑配对页复制链接或扫描二维码\n使用模拟器时，推荐粘贴链接", 13, cTx2, false);
+        TextView tip = textView("在电脑上启动新版桥接，获取一次性连接码\n同一网络可直连，跨网可交换回传码", 13, cTx2, false);
         tip.setGravity(Gravity.CENTER);
         tip.setLayoutParams(llpMargin(WRAP, WRAP, 0, 18, 0, 0));
         box.addView(tip);
+        TextView help = textView("电脑上如何获取连接码？", 14, cTx, true);
+        help.setGravity(Gravity.CENTER);
+        help.setMinHeight(dp(48));
+        help.setOnClickListener(v -> PairingActivity.showComputerHelp(this, dark));
+        box.addView(help, llp(WRAP, WRAP));
         ScrollView welcome = new ScrollView(this);
         welcome.setFillViewport(true);
         box.setGravity(Gravity.CENTER);
@@ -1621,19 +1791,19 @@ public class MainActivity extends Activity {
 
     private void updateComposerNote() {
         if (tvNote == null) return;
-        String note = !online ? (connectionIssue.isEmpty() ? "正在连接电脑 · 连接设置" : "连接中断，正在重试 · 连接设置")
+        String note = !online ? (connectionIssue.isEmpty() ? "正在连接电脑 · 连接设置" : connection!=null && !connection.automatic() ? "连接中断 · 连接设置" : "连接中断，正在重试 · 连接设置")
                 : !ready ? "正在等待电脑就绪" : isArchived() ? "归档对话仅供查看，可在对话选项中取消归档"
-                : isReadOnly() ? "电脑端正在处理，完成后自动刷新" : "请核实重要信息。";
+                : isReadOnly() ? "电脑端正在处理，进度会自动同步" : "请核实重要信息。";
         tvNote.setText(note);
         tvNote.setVisibility(!home || !online || !ready ? View.VISIBLE : View.GONE);
         tvNote.setMinHeight(isReadOnly() || !online ? dp(48) : 0);
-        tvNote.setOnClickListener(!online ? v -> openSettingsSheet() : isArchived() ? v -> openMoreSheet()
+        tvNote.setOnClickListener(!online ? v -> openConnectionSheet() : isArchived() ? v -> openMoreSheet()
                 : isReadOnly() ? v -> refreshReadOnly() : null);
     }
     private void updateHeader() {
         if (tvTopSub == null) return;
         String sub = modelShort() + " · " + effortLabel(effort);
-        if (!online) sub = connectionIssue.isEmpty() ? "正在连接" : "正在重新连接";
+        if (!online) sub = connectionIssue.isEmpty() ? "正在连接" : connection!=null && !connection.automatic() ? "连接已中断" : "正在重新连接";
         else if (!ready) sub = "电脑未就绪";
         else if (isArchived()) sub = "已归档 · 只读";
         else if (isReadOnly()) sub = "电脑端处理中 · 只读";
@@ -1670,7 +1840,8 @@ public class MainActivity extends Activity {
         ++modelRevision;
         stopSpeech();
         hideKeyboard();
-        draftOwner = currentThreadId;
+        draftOwner = currentThreadId; visibleItems=64;
+        if(pendingTasks.forStatus(currentThreadId)!=null)ui.post(taskCheck);
         input.setText(draft().text);
         input.setSelection(input.length());
         renderAttachments();
@@ -1707,6 +1878,20 @@ public class MainActivity extends Activity {
 
     private boolean isBusy() { return curThread != null && curThread.optBoolean("busy", false); }
 
+    private boolean watchingTask() {
+        return curThread!=null && (isBusy() || curThread.optBoolean("externalBusy")) && !isArchived();
+    }
+    private void tickActivity() {
+        ui.removeCallbacks(elapsedTick);
+        if (destroyed || !foreground || !watchingTask() || tvBusyText==null) return;
+        long now=nowMs();
+        String key=currentThreadId+"/"+value(curThread,"turnId","");
+        if(!key.equals(activityKey)) {activityKey=key;activitySince=now;lastDeltaAt=now;}
+        long elapsed=Math.max(0,now-activitySince)/1000;
+        String action=now-lastDeltaAt>=3000?"等待电脑更新":currentActivity();
+        tvBusyText.setText(action+"  ·  "+elapsed+" 秒");
+        ui.postDelayed(elapsedTick,500);
+    }
     private String currentActivity() {
         if (curThread == null) return "正在思考…";
         JSONArray items = curThread.optJSONArray("items");
@@ -1738,9 +1923,10 @@ public class MainActivity extends Activity {
 
     private void updateBusy() {
         if (busyBar == null) return;
-        boolean busy = isBusy();
+        boolean busy = watchingTask();
         busyBar.setVisibility(busy ? View.VISIBLE : View.GONE);
-        if (busy && tvBusyText != null) tvBusyText.setText(currentActivity());
+        if (!busy) {activityKey="";ui.removeCallbacks(elapsedTick);}
+        tickActivity();
         updateSendButton();
         updateHeader();
     }
@@ -1773,15 +1959,31 @@ public class MainActivity extends Activity {
         if (isReadOnly() || sending || selecting) return;
         if (isBusy()) { stopTurn(); return; }
         if (input.getText().toString().trim().isEmpty() && draft().files.isEmpty()) { startVoice(); return; }
-        sendMessage();
+        final String owner=draftOwner, previous=pendingTasks.lookup(owner);
+        if(previous!=null){
+            final int version=selectionVersion;
+            LinearLayout card=sheetCard("确认上次提交");
+            boolean uncertain=pendingTasks.isUncertain(previous);
+            addHint(card,uncertain?"电脑尚未确认上次请求。请先查看会话，重复提交可能重复执行并使用额度。":"正在核对上次任务。确认结束后即可提交新的草稿。");
+            card.addView(makeSheetRow("refresh","查询任务状态","只读取，不会重新提交",v->{closeSheet();recoverTask();loadState();}));
+            if(uncertain)card.addView(makeSheetRow("send","仍要发送当前草稿","将作为新任务提交",v->{
+                closeSheet();
+                if(version!=selectionVersion || !owner.equals(draftOwner) || !previous.equals(pendingTasks.lookup(owner)) || !pendingTasks.isUncertain(previous)){
+                    toast("会话或任务状态已变化，请重新确认");return;
+                }
+                sendMessage(previous);
+            }));
+            showSheetCard(card);if(!uncertain)recoverTask();return;
+        }
+        sendMessage(null);
     }
     private JSONObject selectionBody() {
         JSONObject body = new JSONObject();
         try { body.put("threadId", currentThreadId); } catch (Exception ignored) {}
         return body;
     }
-    private void sendMessage() {
-        if (input == null || selecting || sending || isReadOnly() || !ready || !online || !draftOwner.equals(currentThreadId)) return;
+    private void sendMessage(String replace) {
+        if (input == null || selecting || isBusy() || sending || isReadOnly() || !ready || !online || !draftOwner.equals(currentThreadId)) return;
         final Draft sent = draft();
         if (sent.pending != 0) return;
         String text = sent.text.trim();
@@ -1796,15 +1998,31 @@ public class MainActivity extends Activity {
         final int version = selectionVersion;
         final String owner = draftOwner;
         JSONObject body = selectionBody();
-        try { body.put("text", text); } catch (Exception ignored) {}
+        final String requestId = PairingCode.nonce();
+        try { body.put("text", text).put("requestId", requestId); } catch (Exception ignored) { sending=false; updateSendButton();return; }
+        final Runnable clearDraft=()->{
+            if(sent.text.equals(original))sent.text="";
+            sent.files.removeAll(files);
+            if(sent.mode.equals(originalMode))sent.mode="";
+            sent.warning="";
+            if(draft()==sent){input.setText(sent.text);renderAttachments();}
+        };
+        final boolean tracked=connection!=null && connection.device.legacy==null;
+        if(tracked){
+            if(!pendingTasks.begin(requestId,owner,replace)){
+                sending=false;updateSendButton();toast("请先确认上次任务状态");recoverTask();return;
+            }
+            if(replace!=null)acceptedDrafts.remove(replace);
+            acceptedDrafts.put(requestId,clearDraft);persistTasks();
+        }
         apiPost("/api/send", body, new JsonCb() {
             @Override public void onOk(JSONObject j) {
                 sending = false;
-                if (sent.text.equals(original)) sent.text = "";
-                sent.files.removeAll(files);
-                if (sent.mode.equals(originalMode)) sent.mode = "";
-                sent.warning = "";
-                if (draft() == sent) { input.setText(sent.text); renderAttachments(); }
+                ui.removeCallbacks(taskCheck);ui.postDelayed(taskCheck,600);
+                if(tracked){
+                    if(pendingTasks.confirm(requestId,value(j,"threadId",owner)))persistTasks();
+                    accepted(requestId);
+                }else clearDraft.run();
                 JSONObject result = j.optJSONObject("thread");
                 if (selectionVersion == version && owner.equals(currentThreadId) && result != null && owner.isEmpty()) {
                     curThread = result;
@@ -1818,7 +2036,10 @@ public class MainActivity extends Activity {
             @Override public void onErr(String msg) {
                 sending = false;
                 updateSendButton();
-                toast("发送失败，已保留草稿。" + msg);
+                toast("提交结果未确认，已保留草稿。请先检查任务，避免重复发送。" + msg);
+                if (connection!=null && connection.device.legacy==null) {
+                    pendingTasks.markUncertain(requestId);ui.postDelayed(taskCheck,800);
+                }
             }
         });
     }
@@ -1924,7 +2145,19 @@ public class MainActivity extends Activity {
         }
         msgBox.setGravity(Gravity.TOP);
         if (items != null) {
-            for (int i = 0; i < items.length(); i++) {
+            // Keep layout work bounded while tokens arrive. Earlier messages remain available on demand.
+            int first=Math.max(0,items.length()-visibleItems);
+            if(first>0){
+                TextView earlier=textView("加载更早的消息",14,cTx2,true);
+                earlier.setGravity(Gravity.CENTER);earlier.setMinHeight(dp(48));
+                earlier.setOnClickListener(v->{
+                    int height=msgBox.getHeight(), position=scroll.getScrollY(), version=selectionVersion;
+                    following=false;visibleItems+=64;renderMessages();
+                    scroll.post(()->{if(!destroyed && !following && version==selectionVersion)scroll.scrollTo(0,Math.max(0,position+msgBox.getHeight()-height));});
+                });
+                msgBox.addView(earlier,llp(MATCH,WRAP));
+            }
+            for (int i = first; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
                 if (it != null) addItemView(it, i == items.length() - 1);
             }
@@ -2024,12 +2257,12 @@ public class MainActivity extends Activity {
             body.setLineSpacing(dp(4), 1.08f);
             String txt = value(it, "text", "");
             SpannableStringBuilder ssb = markdown(txt);
-            if (txt.isEmpty() && isLast && isBusy()) ssb.append("▍");
+            if (txt.isEmpty() && isLast && watchingTask()) ssb.append("▍");
             body.setText(ssb);
             body.setTextIsSelectable(true);
             row.addView(body, llp(MATCH, WRAP));
             assistantViews.put(id, body);
-            if (!isBusy() || !isLast) {
+            if (!watchingTask() || !isLast) {
                 LinearLayout buttons = stack(false);
                 buttons.addView(action("copy", "复制回答", v -> copyText(value(it, "text", ""))));
                 Glyph speaker = action("speaker", "朗读回答", v -> readAloud(it, (Glyph)v));
@@ -2052,7 +2285,7 @@ public class MainActivity extends Activity {
             ImageView iv = new ImageView(this);
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
             iv.setBackground(roundBg(cCard, 14, 0));
-            final String url = withToken("/api/media?threadId=" + enc(curThread != null ? curThread.optString("id") : "") + "&itemId=" + enc(id));
+            final String url = resourcePath("/api/media?threadId=" + enc(curThread != null ? curThread.optString("id") : "") + "&itemId=" + enc(id));
             loadImage(url, iv, 720);
             String label = it.optString("name", it.optString("path", ""));
             iv.setOnClickListener(v -> showImageDialog(url, label.isEmpty() ? "图片" : baseName(label)));
@@ -2218,7 +2451,7 @@ public class MainActivity extends Activity {
                     JSONObject latest = findItem(curThread, id);
                     if (latest != null) fastUpdate(latest);
                 }
-                if (isBusy()) tvBusyText.setText(currentActivity());
+                if (watchingTask()) tickActivity();
             }
             dirtyItems.clear();
         });
@@ -2231,7 +2464,7 @@ public class MainActivity extends Activity {
             TextView v = assistantViews.get(id);
             if (v != null) {
                 SpannableStringBuilder ssb = markdown(it.optString("text"));
-                if (isBusy()) ssb.append("▍");
+                if (watchingTask()) ssb.append("▍");
                 v.setText(ssb);
                 if (following) toBottom();
             } else scheduleRender();
@@ -2403,7 +2636,7 @@ public class MainActivity extends Activity {
                     ImageView thumb = new ImageView(this);
                     thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
                     thumb.setBackground(roundBg(cCard2, 10, cLine));
-                    final String purl = withToken("/api/preview?threadId=" + enc(tid) + "&turnId=" + enc(fturn) + "&idx=" + idx);
+                    final String purl = resourcePath("/api/preview?threadId=" + enc(tid) + "&turnId=" + enc(fturn) + "&idx=" + idx);
                     loadImage(purl, thumb, 300);
                     thumb.setOnClickListener(v -> showImageDialog(purl, fname));
                     row.addView(thumb, llp(dp(44), dp(44)));
@@ -2423,7 +2656,7 @@ public class MainActivity extends Activity {
                 sb.setSingleLine(true); sb.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 col.addView(nm); col.addView(sb);
                 row.addView(col, new LinearLayout.LayoutParams(0, WRAP, 1f));
-                String preview = withToken("/api/preview?threadId=" + enc(tid) + "&turnId=" + enc(fturn) + "&idx=" + idx);
+                String preview = resourcePath("/api/preview?threadId=" + enc(tid) + "&turnId=" + enc(fturn) + "&idx=" + idx);
                 Runnable download = () -> downloadFinal(tid, fturn, idx, fname);
                 row.setOnClickListener(v -> previewFile(preview, fname, isImageName(fname), isTextFile(fname), download));
                 row.addView(action("download", "下载" + name, v -> download.run()));
@@ -2434,7 +2667,7 @@ public class MainActivity extends Activity {
     }
 
     private String downloadUrl(String tid, String turnId, int idx) {
-        return withToken("/api/download?threadId=" + enc(tid) + "&turnId=" + enc(turnId) + "&idx=" + idx);
+        return resourcePath("/api/download?threadId=" + enc(tid) + "&turnId=" + enc(turnId) + "&idx=" + idx);
     }
 
     private void downloadFinal(String tid, String turnId, int idx, String name) {
@@ -2442,35 +2675,32 @@ public class MainActivity extends Activity {
     }
     private void downloadToDevice(String url, String name) {
         if (Build.VERSION.SDK_INT <= 28 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
-            toast("已申请存储权限，授权后再点一次下载");
-            return;
+            pendingDownloadPath = url; pendingDownloadName = name;
+            requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);return;
         }
-        try {
-            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-            String safe = name == null || name.isEmpty() ? "codex-file" : name.replaceAll("[\\\\/:*?\"<>|]", "_");
-            req.setTitle(safe);
-            req.setDescription(appName + " · 手动下载");
-            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safe);
-            dm.enqueue(req);
-            toast("已手动加入下载：" + safe);
-        } catch (Exception e) { toast("无法开始下载，请检查存储空间和系统下载服务"); }
-    }
-
-    private InputStream openPreviewStream(String url) throws java.io.IOException {
-        final HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(8000); conn.setReadTimeout(15000);
-        try {
-            if (conn.getResponseCode() != 200) throw new java.io.IOException();
-            return new java.io.FilterInputStream(conn.getInputStream()) {
-                @Override public void close() throws java.io.IOException {
-                    try { super.close(); } finally { conn.disconnect(); }
+        if (connection == null || destroyed) return;
+        String safe = DeviceDownloads.safe(name);
+        toast("正在下载到手机 · " + safe);
+        downloads.execute(() -> {
+            for (int attempt = 0; attempt < 4 && !destroyed; attempt++) {
+                try (RemoteResponse response = connection.open(url, null, 60000)) {
+                    if (response.status != 200) { ui.post(() -> {if(!destroyed)toast("电脑无法提供文件，请刷新文件列表");}); return; }
+                    String saved=DeviceDownloads.save(getApplicationContext(),response,safe);
+                    ui.post(() -> {if(!destroyed)toast("已保存到下载/Codex Remote · "+saved);}); return;
+                } catch (Exception e) {
+                    if (destroyed || !connection.automatic() || attempt==3 || !(e instanceof java.io.IOException)) break;
+                    try { Thread.sleep(ConnectionManager.backoff(attempt)); } catch(InterruptedException cancelled){return;}
                 }
-            };
-        } catch (java.io.IOException e) { conn.disconnect(); throw e; }
+            }
+            ui.post(() -> {if(!destroyed)toast("下载未完成，请检查连接和可用空间后重试");});
+        });
+    }
+    private InputStream openPreviewStream(String url) throws java.io.IOException {
+        RemoteResponse data = connection.open(url, null, 30000);
+        if (data.status!=200) {data.close();throw new java.io.IOException();}
+        return new java.io.FilterInputStream(data.stream) {
+            @Override public void close(){ data.close(); }
+        };
     }
     private void loadImage(final String url, final ImageView iv, final int maxPx) {
         // Requests are shared within this Activity only. A newly paired computer gets a new cache.
@@ -2834,13 +3064,11 @@ public class MainActivity extends Activity {
         card.addView(makeSheetRow("plugin", "探索插件与技能", "查看本机 Codex 插件、技能和 MCP", v -> { closeSheet(); openPluginsPage(); }));
         card.addView(makeSheetRow("library", "资料库", "查看历史产物和工作区文件", v -> { closeSheet(); openLibraryPage(); }));
         addSectionLabel(card, "连接");
-        TextView conn = textView((online && ready ? "● 已连接 · " : "● 等待连接 · ") + baseUrl, 12, online && ready ? cGreen : cTx3, false);
-        conn.setPadding(dp(4), dp(2), dp(4), dp(10));
-        card.addView(conn, llp(MATCH, WRAP));
+        card.addView(makeSheetRow("globe", "连接设置", (online && ready ? "已连接 · " : "等待连接 · ") + (connection==null?"局域网直连":connection.label()),v->openConnectionSheet()));
         if (!online && !connectionIssue.isEmpty()) addHint(card, connectionIssue);
-        if (!online || !ready) card.addView(makeSheetRow("refresh", "重新连接", "重新读取电脑状态", v -> { closeSheet(); loadState(); }));
-        card.addView(makeSheetRow("link", "粘贴配对链接", "也可以从图片识别二维码", v -> openPairing(null)));
+        card.addView(makeSheetRow("link", "粘贴连接码或链接", "也可以从图片识别二维码", v -> openPairing(null)));
         card.addView(makeSheetRow("scan", "重新扫码连接", "扫描电脑上配对页的二维码", v -> { closeSheet(); startScan(); }));
+        card.addView(makeSheetRow("file","软件许可","Codex 远程、ZXing 和 WebRTC",v->openLicenses()));
         TextView ver = textView(appName + " " + versionName() + " · 原生 Android", 11, cTx3, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(14), 0, 0);
@@ -2848,6 +3076,152 @@ public class MainActivity extends Activity {
         showSheetCard(card);
     }
 
+    private void openLicenses(){
+        LinearLayout card=sheetCard("软件许可");
+        String[][] entries={{"Codex 远程","MIT + NO CLAUDE · 1.0","LICENSE"},{"历史版本 v1.8.0","MIT","v1.8.0-MIT.txt"},{"ZXing Core 3.5.3","Apache 2.0","Apache-2.0.txt"},
+                {"WebRTC Android SDK","MIT · 打包工具","webrtc-sdk-MIT.txt"},
+                {"WebRTC 及第三方组件","BSD 及各组件许可","WebRTC-notices.txt"}};
+        for(String[] item:entries)card.addView(makeSheetRow("file",item[0],item[1],v->{
+            Dialog source=sheetDlg;
+            io.execute(()->{
+                try(InputStream in=getAssets().open("licenses/"+item[2])){
+                    String content=readAll(in);
+                    ui.post(()->{if(!destroyed && source==sheetDlg)showLicense(item[0],content,0);});
+                }catch(Exception e){ui.post(()->{if(!destroyed)toast("未能读取许可文件");});}
+            });
+        }));
+        showSheetCard(card);
+    }
+    private void showLicense(String title,String content,int page){
+        final int size=8000,count=Math.max(1,(content.length()+size-1)/size);
+        LinearLayout card=sheetCard(title);
+        card.addView(makeSheetRow("back","返回软件许可",count>1?"第 "+(page+1)+" / "+count+" 页":"",v->openLicenses()));
+        if(page>0)card.addView(makeSheetRow("back","上一页","",v->showLicense(title,content,page-1)));
+        TextView copy=textView(content.substring(page*size,Math.min(content.length(),(page+1)*size)),13,cTx,false);
+        copy.setTextIsSelectable(true);copy.setLineSpacing(dp(2),1f);copy.setPadding(dp(8),dp(12),dp(8),dp(12));
+        card.addView(copy,llp(MATCH,WRAP));
+        if(page+1<count)card.addView(makeSheetRow("right","下一页","",v->showLicense(title,content,page+1)));
+        showSheetCard(card);
+    }
+    private int connectionMode(){
+        if(connection!=null)return connection.mode();
+        return Math.max(0,java.util.Arrays.asList(ConnectionManager.MODES).indexOf(prefs.getString("mode","auto")));
+    }
+    private String relayOrigin(){return connection!=null && connection.device.legacy==null ? connection.device.relay : "";}
+    private boolean allowedRelay(){return !relayOrigin().isEmpty() && prefs.getBoolean("relayAllowed",false);}
+    private void updateRoute(int mode,boolean allow){
+        prefs.edit().putBoolean("relayAllowed",allow).putString("mode",ConnectionManager.MODES[mode]).apply();
+        if(connection!=null)connection.reset(true);
+        openConnectionSheet();
+    }
+    private LinearLayout toggleRow(String label,String detail,boolean checked,View.OnClickListener run){
+        LinearLayout row=stack(false);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(5),dp(9),dp(4),dp(9));
+        row.setMinimumHeight(dp(56));row.setBackground(touch(0,16));row.setOnClickListener(run);
+        LinearLayout col=stack(true);col.setPadding(0,0,dp(12),0);
+        col.addView(textView(label,15.5f,cTx,false));
+        if(!detail.isEmpty())col.addView(textView(detail,12.5f,cTx3,false),llpMargin(MATCH,WRAP,0,3,0,0));
+        row.addView(col,grow());
+        android.widget.Switch button=new android.widget.Switch(this);button.setChecked(checked);button.setShowText(false);
+        button.setClickable(false);button.setFocusable(false);button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        button.setTrackTintList(ColorStateList.valueOf(checked?cGreen:cLine2));
+        button.setThumbTintList(ColorStateList.valueOf(checked?cGreen:dark?0xffbbbbbb:0xffeeeeee));
+        row.setContentDescription(label+"，"+(checked?"已开启":"已关闭"));row.addView(button,llp(WRAP,WRAP));
+        return row;
+    }
+    private void openConnectionSheet(){
+        if(destroyed)return;
+        LinearLayout card=sheetCard("连接设置");
+        LinearLayout info=stack(true);info.setPadding(dp(15),dp(14),dp(15),dp(14));info.setBackground(roundBg(cCard2,18,0));
+        TextView title=textView("",16,cTx,true),stats=textView("",13,cTx2,false),extra=textView("",12.5f,cTx3,false);
+        info.addView(title,llp(MATCH,WRAP));info.addView(stats,llpMargin(MATCH,WRAP,0,5,0,0));
+        boolean more=prefs.getBoolean("advancedNetwork",false);
+        if(more)info.addView(extra,llpMargin(MATCH,WRAP,0,7,0,0));
+        card.addView(info,llp(MATCH,WRAP));
+        TextView warning=textView("",13,cTx2,false);warning.setPadding(dp(4),dp(7),dp(4),dp(7));
+        card.addView(warning,llp(MATCH,WRAP));
+        if(connection!=null && connection.device.legacy!=null)addHint(card,"旧版局域网配对只支持同一网络。请在电脑运行新版 start.cmd，再从新页面复制一次性连接码。");
+        card.addView(makeSheetRow("filter","连接策略",ConnectionManager.NAMES[connectionMode()],v->openRouteModes()));
+        card.addView(makeSheetRow("refresh","重新连接","读取当前进度，不重新提交任务",v->{if(connection!=null)connection.reset(true);else toast("离线演示");}));
+        addSectionLabel(card,"连接选项");
+        boolean reconnect=prefs.getBoolean("autoReconnect",true),relay=allowedRelay();
+        card.addView(toggleRow("自动重连","断开后逐步延长重试间隔，最长 15 秒",reconnect,v->{
+            prefs.edit().putBoolean("autoReconnect",!reconnect).apply();
+            if(reconnect){
+                ui.removeCallbacks(reconnectStream);ui.removeCallbacks(retryConnect);
+                if(!online && connection!=null)connection.pause();
+                updateBusy();
+            }
+            else if(!online&&connection!=null)connection.reset(true);
+            openConnectionSheet();
+        }));
+        card.addView(toggleRow("允许中继",relay?relayOrigin():"默认关闭。直连失败时可选用自己的服务器",relay,v->{
+            if(relay)updateRoute(connectionMode()==3?0:connectionMode(),false);
+            else confirmRelay(connectionMode());
+        }));
+        boolean stun=connection==null?prefs.getBoolean("stunAllowed",false):connection.stun();
+        card.addView(toggleRow("准备跨网直连","允许 STUN 查询网络地址。自动模式下会在局域网内预先尝试直连",stun,v->{
+            prefs.edit().putBoolean("stunAllowed",!stun).apply();
+            if(connection!=null)connection.resetPeer();openConnectionSheet();
+        }));
+        card.addView(makeSheetRow("clock","P2P 超时",prefs.getInt("p2pTimeout",8)+" 秒",v->openRtcTimeout()));
+        card.addView(toggleRow("高级连接信息","查看消息流、上次响应与设备编号",more,v->{prefs.edit().putBoolean("advancedNetwork",!more).apply();openConnectionSheet();}));
+        addSectionLabel(card,"重新配对");
+        card.addView(makeSheetRow("scan","扫码连接电脑","扫描局域网码或跨网直连码",v->{closeSheet();startScan();}));
+        card.addView(makeSheetRow("link","粘贴连接码或链接","也可选择二维码图片",v->openPairing(null)));
+        addHint(card,relay ? "选择「仅中继」可以验证服务器连接。返回「自动」后优先直连。关闭「允许中继」可停止手机使用中继。" : "网络变化后若无法直连，需重新交换连接码。设备编号可在电脑配对页核对和撤销。");
+        Runnable refresh=new Runnable(){
+            @Override public void run(){
+                if(destroyed)return;
+                ConnectionManager cm=connection;
+                String kind=cm==null?"等待连接":cm.label();
+                warning.setText(connectionIssue);
+                warning.setVisibility(!online&&!connectionIssue.isEmpty()?View.VISIBLE:View.GONE);
+                title.setText((online ? (ready?"已连接":"等待电脑就绪") : "未连接")+" · "+kind);
+                title.setTextColor(online&&ready?cGreen:cTx);
+                String delay=!online||cm==null||cm.latency<0?"等待测量":cm.latency+" ms";
+                stats.setText((cm==null?"正在检测网络":cm.network())+"  ·  "+delay+"\n"+(cm==null?"":cm.address()));
+                if(more){
+                    long responseAt=Math.max(lastResponseAt,cm==null?0:cm.lastPing);
+                    long age=Math.max(0,nowMs()-responseAt);
+                    String ping=responseAt==0?"尚未收到":age<1000?"不到 1 秒前":(age/1000)+" 秒前";
+                    String flow=!online?"已断开":!liveSync?"兼容模式":nowMs()-lastWire<silenceLimit()?"实时推送":checkingTail?"正在补收":"等待推送";
+                    extra.setText("消息流  "+flow+"     上次响应  "+ping+"\n重连  "+(cm==null?0:cm.retries)+" 次\n候选类型  "+(cm==null?"未连接":cm.candidates())+"\n设备编号  "+(cm==null?"暂不可用":cm.device.legacy!=null?"旧链接":cm.device.id()));
+                }
+                if(info.isAttachedToWindow())info.postDelayed(this,500);
+            }
+        };
+        refresh.run();showSheetCard(card);info.postDelayed(refresh,500);
+    }
+    private void openRouteModes(){
+        LinearLayout card=sheetCard("连接策略");
+        String[] notes={allowedRelay()?"先尝试局域网，再尝试 P2P，最后使用中继":"优先局域网，其次 WebRTC 直连。中继已关闭", "只在手机能直接访问电脑时使用", "只用 WebRTC 传输业务数据，可在局域网内协商或交换双向码", "仅通过自己确认过的 HTTPS 中继连接"};
+        for(int i=0;i<ConnectionManager.NAMES.length;i++){
+            int entry=i;
+            card.addView(makeSheetRow(connectionMode()==i?"check":"globe",ConnectionManager.NAMES[i],notes[i],v->{
+                if(entry==3&&!allowedRelay())confirmRelay(entry);else updateRoute(entry,allowedRelay());
+            }));
+        }
+        addHint(card,"移动数据、其他 Wi-Fi 和公司网络都可以尝试直连。部分运营商或防火墙会限制 UDP，连接可能失败。");
+        showSheetCard(card);
+    }
+    private void confirmRelay(int mode){
+        LinearLayout card=sheetCard("允许通过中继连接？");
+        if(relayOrigin().isEmpty()){
+            addHint(card,"当前配对未包含中继地址。先在电脑配对页导入服务器配置，点「生成含中继的连接码」，再用新码配对。");
+            card.addView(makeSheetRow("link","粘贴连接码或链接","从自己的电脑复制新码",v->openPairing(null)));
+        }else{
+            TextView url=textView(relayOrigin(),15,cTx,true);url.setPadding(dp(4),dp(8),dp(4),dp(8));card.addView(url);
+            addHint(card,"手机和电脑分别与服务器建立加密连接。中继会终止 HTTPS，可能读取或记录会话、命令结果、代码和文件。请只信任自己管理或了解的服务器。");
+            addHint(card,"这与模型 API 中转服务相互独立。开启后可随时关闭。");
+            TextView confirm=makePrimary("允许使用此中继");confirm.setOnClickListener(v->updateRoute(mode,true));card.addView(confirm,llp(MATCH,WRAP));
+        }
+        card.addView(makeSheetRow("back","返回连接设置","保持当前选择",v->openConnectionSheet()));showSheetCard(card);
+    }
+    private void openRtcTimeout(){
+        LinearLayout card=sheetCard("P2P 超时");int current=prefs.getInt("p2pTimeout",8);
+        for(int sec:new int[]{5,8,12,20,30})card.addView(makeSheetRow(sec==current?"check":"clock",sec+" 秒",sec==8?"默认":"",v->{prefs.edit().putInt("p2pTimeout",sec).apply();openConnectionSheet();}));
+        addHint(card,"仅影响自动协商。手动回传时，连接码的有效期最长为 10 分钟。");showSheetCard(card);
+    }
     private void editPreferences(boolean workspace) {
         LinearLayout card = sheetCard(workspace ? "更改工作区" : "称呼与应用名称");
         String before = cwd;
@@ -2931,8 +3305,9 @@ public class MainActivity extends Activity {
             }));
         }
         card.addView(makeSheetRow("compose", "新建对话", "", v -> { closeSheet(); newThread(); }));
-        card.addView(makeSheetRow("link", "粘贴配对链接", "更换电脑或远程地址", v -> openPairing(null)));
-        card.addView(makeSheetRow("refresh", "刷新连接", "重新读取电脑状态", v -> { closeSheet(); online = false; updateBusy(); loadState(); }));
+        card.addView(makeSheetRow("link", "粘贴连接码或链接", "连接其他电脑或恢复跨网直连", v -> openPairing(null)));
+        card.addView(makeSheetRow("globe", "连接设置", "查看网络、连接方式与中继选项", v->openConnectionSheet()));
+        card.addView(makeSheetRow("refresh", "刷新连接", "重新读取电脑状态", v -> { closeSheet(); if(connection!=null)connection.reset(true);else loadState(); }));
         card.addView(makeSheetRow("settings", "设置", "外观、名称、工作区与连接", v -> openSettingsSheet()));
         showSheetCard(card);
     }
@@ -3008,6 +3383,11 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code==REQ_STORAGE && pendingDownloadPath!=null) {
+            String path=pendingDownloadPath, name=pendingDownloadName; pendingDownloadPath=null;pendingDownloadName=null;
+            if (results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED)downloadToDevice(path,name);
+            else toast("未授权存储，已取消本次下载");
+        }
         if (code == REQ_CAMERA_PERMISSION && pickerTarget.equals(draftOwner)) {
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) capturePhoto();
             else toast("未授权相机，可以从照片中选择");
@@ -3300,7 +3680,7 @@ public class MainActivity extends Activity {
         String relative = value(file, "rel", "");
         boolean image = file.optBoolean("isImage", isImageName(name));
         boolean document = file.optBoolean("isText") || isTextFile(name);
-        String url = withToken("/api/library/file?key=" + enc(key) + "&dl=0&v=" + file.optLong("mtimeMs"));
+        String url = resourcePath("/api/library/file?key=" + enc(key) + "&dl=0&v=" + file.optLong("mtimeMs"));
         LinearLayout row = stack(false);
         row.setMinimumHeight(dp(72));
         row.setPadding(dp(4), dp(8), 0, dp(8));
@@ -3326,7 +3706,7 @@ public class MainActivity extends Activity {
         col.addView(single(source + " · " + fmtSize(file.optLong("size")) + " · " + (relative.isEmpty() ? extOf(name) : relative), 12, cTx3, false), llpMargin(MATCH, WRAP, 0, 4, 0, 0));
         row.addView(col, grow());
         if (!key.isEmpty()) {
-            Runnable download = () -> downloadToDevice(withToken("/api/library/file?key=" + enc(key) + "&dl=1"), name);
+            Runnable download = () -> downloadToDevice(resourcePath("/api/library/file?key=" + enc(key) + "&dl=1"), name);
             row.addView(action("download", "下载" + name, v -> download.run()));
             row.setOnClickListener(v -> previewFile(url, name, image, document, download));
         }
