@@ -6,7 +6,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { createBridge } = require('../server');
 
-async function fixture({ port = 0, token, initial = 'alpha', seed } = {}) {
+async function fixture({ port = 0, token, initial = 'alpha', seed, stun = [], testOrigin, interfaces, tail } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-remote-test-'));
   const cwd = path.join(dataDir, '示例项目');
   const codexHome = path.join(dataDir, 'desktop');
@@ -35,10 +35,12 @@ async function fixture({ port = 0, token, initial = 'alpha', seed } = {}) {
   const state = { currentThreadId: initial, cwd, token, threads: [], threadFiles: { alpha: { 'turn-alpha': files }} };
   if (seed) seed({ insert, db, cwd, state });
   fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify(state));
+  const updates = new Map();
   const calls = [], busy = new Set(), slow = new Map();
   function thread(id) {
     const r = db.prepare('SELECT * FROM threads WHERE id=?').get(id);
     if (!r) throw new Error('thread not found');
+    if (updates.has(id)) return structuredClone(updates.get(id));
     return { id, name: r.title, cwd: r.cwd, updatedAt: r.updated_at, model: r.model,
       status: { type: busy.has(id) ? 'active' : 'idle' },
       turns: [{ id: 'turn-' + id, status: busy.has(id) ? 'inProgress' : 'completed', items: [
@@ -51,10 +53,14 @@ async function fixture({ port = 0, token, initial = 'alpha', seed } = {}) {
     { id: 'sample-a', displayName: '示例模型 A', defaultEffort: 'medium', efforts: ['low','medium','high','xhigh','max','ultra','persistent'] },
     { id: 'sample-b', displayName: '示例模型 B', defaultEffort: 'medium', efforts: ['low','medium','high'] },
   ];
-  const bridge = createBridge({ paths: { dataDir, cwd, codexHome }, port, pairPort: 0, host: '127.0.0.1', quiet: true, models,
+  const bridge = createBridge({ paths: { dataDir, cwd, codexHome }, port, pairPort: 0, host: '127.0.0.1', quiet: true, models, stun, testOrigin, interfaces,
     rpc: async (method, params) => {
       calls.push(method);
       if (method === 'thread/read') { if (slow.has(params.threadId)) await slow.get(params.threadId); return { thread: thread(params.threadId) }; }
+      if (method === 'thread/turns/list') {
+        if (tail) return tail(params, thread);
+        return {data:thread(params.threadId).turns.slice(-params.limit).reverse()};
+      }
       if (method === 'thread/list') return { data: ['alpha', 'beta', 'gamma'].map(thread) };
       if (method === 'plugin/list') return { marketplaces: [{ name: '示例目录', plugins: [{ id: 'test', name: '本地文档', enabled: true, interface: { shortDescription: '读取示例资料' } }] }] };
       if (method === 'skills/list') return { data: [{ cwd, skills: [{name:'示例技能', pluginId:'test', description:'整理项目文档与清单'}] }] };
@@ -67,7 +73,7 @@ async function fixture({ port = 0, token, initial = 'alpha', seed } = {}) {
     const { httpPort, pairPort } = await bridge.start();
     url = 'http://127.0.0.1:' + httpPort;
     pair = 'http://127.0.0.1:' + pairPort;
-    const info = await fetch(pair + '/pair-info').then(r => r.json());
+    const info = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'));
     headers = { 'x-token': info.token };
   } catch (error) {
     // A blocked loopback connection must not leave the test server running.
@@ -116,6 +122,6 @@ async function fixture({ port = 0, token, initial = 'alpha', seed } = {}) {
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 4 });
     }
   }
-  return { url, pair, db, busy, slow, defaults, cwd, other, dataDir, events, call, api, calls, ...bridge, close };
+  return { url, pair, headers, db, busy, slow, updates, thread, defaults, cwd, other, dataDir, events, call, api, calls, ...bridge, close };
 }
 module.exports = { fixture };

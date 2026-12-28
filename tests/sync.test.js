@@ -21,7 +21,8 @@ test('local pairing runs separately from the API and retains old clients', async
   assert.equal((await fetch(f.url + '/api/state')).status, 401);
   const pair = await fetch(f.pair + '/pair-info').then(r => r.json());
   assert.equal(pair.port, Number(new URL(f.url).port));
-  assert.equal((await fetch(f.url + '/api/state?t=' + pair.token)).status, 200);
+  assert.equal(pair.token, undefined);
+  assert.equal((await fetch(f.url + '/api/state?t=' + f.headers['x-token'])).status, 200);
   const s = await f.api('state');
   assert.equal(s.state.userName, '我'); assert.equal(s.state.appName, 'Codex 远程');
   assert.equal(s.state.token, undefined);
