@@ -40,7 +40,8 @@
     private void labDrawn(){
         if(labStep>19 || !online || !ready || !sseStarted || curThread==null || !currentThreadId.equals("alpha"))return;
         int k=labStep;
-        TextView target=assistantViews.get(k==0?"seed":k<=9?"desktop-live":"mobile-live");
+        JSONObject item=findItem(curThread,k==0?"seed":k<=9?"desktop-live":"mobile-live","");
+        TextView target=item==null?null:assistantViews.get(itemKey(item));
         String expected=k==0?"准备测试":k<=9?"电脑进度 12345678".substring(0,5+Math.min(k,8)):"手机进度 123456789".substring(0,5+Math.min(k-9,9));
         // Persisted histories use app-server generated item IDs, so match the exact visible sample.
         if(target==null && k<=9)for(TextView v:assistantViews.values()){

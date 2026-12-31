@@ -4,7 +4,7 @@
 
 | 组件 | 用途 | 许可与来源 |
 | --- | --- | --- |
-| QR Code Generator for JavaScript | 在电脑本机生成二维码 | [MIT](licenses/qrcode-MIT.txt) · [原作者声明与源码](https://github.com/1720491553-web/codex-mobile/blob/v1.9.0/qrcode.js) |
+| QR Code Generator for JavaScript | 在电脑本机生成二维码 | [MIT](licenses/qrcode-MIT.txt) · [原作者声明与源码](https://github.com/1720491553-web/codex-mobile/blob/v1.10.0/qrcode.js) |
 | ZXing Core 3.5.3 | 安卓相机扫码和图片识别 | [Apache 2.0](licenses/Apache-2.0.txt) · [源码](https://github.com/zxing/zxing/tree/zxing-3.5.3) |
 | WebRTC Android prefixed stripped 150.7871.10 | 安卓原生 WebRTC 数据通道 | [发行封装许可](licenses/webrtc-sdk-MIT.txt) · [WebRTC 和第三方完整声明](licenses/WebRTC-notices.txt) · [发行项目](https://github.com/webrtc-sdk/android) |
 | jsQR 1.4.0 | 电脑识别手机回传码 | [Apache 2.0](licenses/jsQR-Apache-2.0.txt) · [源码](https://github.com/cozmo/jsQR) |
@@ -15,4 +15,4 @@
 
 电脑包使用上述未经修改的 Windows 原生模块和相应 JavaScript 运行文件。可从表内上游项目获取 MPL 覆盖的源代码及构建说明。原生依赖声明还列有 JSON、libjuice、libsrtp、usrsctp、plog、Node-API 和 OpenSSL 等组件的许可与来源。Android 包在应用内提供开源声明。
 
-服务器脚本内嵌 ws 及其 MIT 许可。运行中继时按需取得的 Docker、Node.js 和 Caddy 镜像及其依赖各自适用相应许可。仓库未附带 Android 编译工具链、桌面 Codex、模型服务或账户。构建版本及校验值见[构建指南](https://github.com/1720491553-web/codex-mobile/blob/v1.9.0/docs/build.md)。本项目由社区独立维护，与 OpenAI 无官方隶属关系。
+服务器脚本内嵌 ws 及其 MIT 许可。运行中继时按需取得的 Docker、Node.js 和 Caddy 镜像及其依赖各自适用相应许可。仓库未附带 Android 编译工具链、桌面 Codex、模型服务或账户。构建版本及校验值见[构建指南](https://github.com/1720491553-web/codex-mobile/blob/v1.10.0/docs/build.md)。本项目由社区独立维护，与 OpenAI 无官方隶属关系。

@@ -1,6 +1,6 @@
 # 第一次搭建 Codex 远程中继
 
-**适用于 v1.9.0 新架构。** 手机和电脑要使用同一代客户端与 Skill。v1.8.0 的旧版跨网功能已不可用，仅安装这个脚本无法让旧版跨网。
+**适用于 v1.10.0 新架构。** 手机和电脑要使用同一代客户端与 Skill。v1.8.0 的旧版跨网功能已不可用，仅安装这个脚本无法让旧版跨网。
 
 同一 Wi-Fi 能连，或跨网直连稳定，就可以跳过本页。**中继默认关闭**。外出后直连失败，或者电脑无人值守，才需要考虑自建中继。使用前请确认服务器由你管理，费用由你承担。
 
@@ -10,9 +10,24 @@
 
 **Windows 电脑** 运行 Codex 和 Skill 里的桥接，主动连到你的服务器。电脑要保持开机、联网、没有休眠。家里无需固定公网 IP，也不用做路由器端口映射。
 
-**Linux 服务器** 需要一个能从外网访问的地址和一个域名。它只转发手机与电脑的通信，不运行你的 Codex。脚本按一台电脑部署，一台电脑可配多部手机。服务器可以看到经过它的会话、文件、代码和命令结果。HTTPS 与 WSS 分别加密两段连接，服务器端能解密。默认部署不保存访问日志和请求正文，但服务器提供商和管理员仍属于信任范围。
+**Linux 服务器** 需要一个能从外网访问的地址和一个域名。它只转发手机与电脑的通信，不运行你的 Codex。脚本按一台电脑部署，一台电脑可配多部手机。v1.10.0 默认在 HTTPS 和 WSS 内再使用端到端加密。手机与电脑持有配对材料，中继不能解密业务路径、设备验证头、对话、代码、命令结果或文件。它仍能看到连接地址、时间、流量大小、入口验证信息及必要的路由元数据，也能阻断服务。默认部署不记录请求正文和访问日志。请保护好两端设备和配置。
 
 **安卓手机** 只能使用你明确允许的中继。手机无需保存电脑的模型 API Key。模型 API 中转负责电脑与模型服务之间的请求，和本页的网络中继用途不同。不要在这里输入模型服务地址或密钥。
+
+## 已有 v1.9.0 中继怎么升级
+
+先等进行中的任务结束，备份服务器目录、配置和证书卷。旧版服务使用两段 TLS，中继能读取业务内容。不要只覆盖手机安装包。
+
+1. 使用 v1.10.0 部署助手选 **6 更新**，或在原服务器运行下方命令。更新会短暂中断中继，原配置会保留。首次安装请跳到第一步。
+
+```bash
+sudo bash CodexRemote-Relay-v1.10.0.sh update
+```
+
+2. 检查 HTTPS 健康页有 `"e2e":[1]`。安装器验证新服务启动成功且具备此能力，失败时尝试恢复旧容器。原服务器仅执行 install 不会自动升级。
+3. 更新完整电脑包和 APK。在电脑配对页保留默认加密方式，重新导入配置，生成含中继的新码。手机核对域名并配对。在「仅中继」下确认实际状态为「已连接 · 端到端加密中继」。
+
+**旧中继兼容**　暂时无法升级服务器时，在电脑端断开后，手动勾选「临时兼容旧中继」再导入，并在手机核对旧协议警告。电脑不会保存这项选择。手机使用旧配置时会标明「旧中继 · 未端到端加密」，服务器能读取请求、响应和文件。升级后请断开旧连接，用默认选项重新生成含中继的码并配对。旧版手机不能从新版加密码获得旧中继入口。协商失败时不会自动改用旧协议。
 
 ## 第一步　准备服务器和域名
 
@@ -38,7 +53,7 @@ Resolve-DnsName relay.example.org -Type A
 
 ### 方式 A　Windows 双击部署
 
-1. 下载并完整解压新版 Skill，或单独下载同版本的中继部署助手 ZIP。打开解压出来的文件夹，双击 **relay-setup.cmd**。离线阅读可打开 **中继部署教程.html**。在 Skill 包中，该教程位于 `codex-mobile` 子目录。插件包里位于 `plugins/codex-mobile/skills/codex-mobile`。中继助手 ZIP 里与启动文件同级。请保留教程旁边的 `relay-setup.cjs` 和 `CodexRemote-Relay-v1.9.0.sh`。在仓库源码中则先执行 `npm ci --ignore-scripts` 和 `node scripts/bundle-relay.js`，再双击 `scripts/relay-setup.cmd`。
+1. 下载并完整解压新版 Skill，或单独下载同版本的中继部署助手 ZIP。打开解压出来的文件夹，双击 **relay-setup.cmd**。离线阅读可打开 **中继部署教程.html**。在 Skill 包中，该教程位于 `codex-mobile` 子目录。插件包里位于 `plugins/codex-mobile/skills/codex-mobile`。中继助手 ZIP 里与启动文件同级。请保留教程旁边的 `relay-setup.cjs` 和 `CodexRemote-Relay-v1.10.0.sh`。在仓库源码中则先执行 `npm ci --ignore-scripts` 和 `node scripts/bundle-relay.js`，再双击 `scripts/relay-setup.cmd`。
 2. 直接按回车选「1 安装并下载配置」。依次填写服务器公网 IPv4 或 SSH 域名、SSH 端口、登录用户名和中继域名。默认端口 22 可直接回车。域名只写 `relay.example.org`，不加 `https://`、端口或斜杠。
 3. 核对后输入 `yes`。首次连接时，向服务器提供商或管理员核对 SSH 主机指纹。只有一致时才接受。若出现 `password`，指的是服务器登录密码或 sudo 密码，输入时不会显示字符。上传、运行和下载可能需要多次认证。支持已有的 OpenSSH 密钥和 SSH 配置。不要粘贴私钥内容，不要把密码交给别人。
 4. 缺少 Docker 等依赖时，脚本先列出要安装的软件。确认使用专用服务器后输入 `yes`。等待出现「HTTPS 已就绪」。若首次等待超时，稍后选 2 检查状态。已经就绪可选 3 重新下载配置。
@@ -48,31 +63,31 @@ Resolve-DnsName relay.example.org -Type A
 
 ### 方式 B　在 Linux 上用一条安装命令
 
-从同版本发布附件或已解压的 Skill 取出 `CodexRemote-Relay-v1.9.0.sh`。对照发布页的 `SHA256SUMS.txt` 核对文件。用 SFTP 把脚本上传到服务器登录用户的主目录。只需要这一个脚本，服务源码与配置已内嵌。安装仍需网络下载镜像及系统软件包。
+从同版本发布附件或已解压的 Skill 取出 `CodexRemote-Relay-v1.10.0.sh`。对照发布页的 `SHA256SUMS.txt` 核对文件。用 SFTP 把脚本上传到服务器登录用户的主目录。只需要这一个脚本，服务源码与配置已内嵌。安装仍需网络下载镜像及系统软件包。
 
 如果在 Windows 下载目录操作，可用下面两行上传并登录。请把 `ubuntu`、`203.0.113.10` 和示例端口换成你自己的值。示例地址不能直接使用。
 
 ```powershell
-scp -P 22 .\CodexRemote-Relay-v1.9.0.sh ubuntu@203.0.113.10:.
+scp -P 22 .\CodexRemote-Relay-v1.10.0.sh ubuntu@203.0.113.10:.
 ssh -p 22 ubuntu@203.0.113.10
 ```
 
 以下命令都在服务器终端执行。将域名换成自己的。使用 root 登录且机器没有 sudo 时，可去掉开头的 `sudo`。
 
 ```bash
-sudo bash CodexRemote-Relay-v1.9.0.sh install relay.example.org
+sudo bash CodexRemote-Relay-v1.10.0.sh install relay.example.org
 ```
 
 若只想先检查参数和工具，可以先运行下方命令。它不会安装服务，也不验证 DNS 和证书。
 
 ```bash
-bash CodexRemote-Relay-v1.9.0.sh check relay.example.org
+bash CodexRemote-Relay-v1.10.0.sh check relay.example.org
 ```
 
 安装完成后，主配置保存在 `/opt/codex-remote-relay/relay-config.json`，仅 root 可读。普通 SSH 用户运行下面的命令，会得到仅当前用户可读取的临时副本路径和清理命令。
 
 ```bash
-sudo bash CodexRemote-Relay-v1.9.0.sh export
+sudo bash CodexRemote-Relay-v1.10.0.sh export
 ```
 
 在 SFTP 客户端中使用相同的 SSH 用户，按终端显示的完整路径下载 `relay-config.json`。下载完成后，在原终端执行脚本给出的 `bash … finish …` 命令清理临时副本，无须 sudo。请勿使用 `cat` 打印配置。不要改成所有用户可读的权限。
@@ -81,13 +96,13 @@ sudo bash CodexRemote-Relay-v1.9.0.sh export
 
 先让手机暂时关闭 Wi-Fi，使用移动数据，在手机浏览器打开 `https://relay.example.org/healthz`。请换成自己的域名。
 
-**通过标准**　浏览器无证书警告，正文里有 `"ok":true` 和 `"service":"codex-remote-relay"`。直接打开域名首页显示 404 属正常情况。此步骤只证明服务器入口可用，电脑还需单独连接。遇到证书错误不要继续，也不要关闭证书校验。
+**通过标准**　浏览器无证书警告，正文里有 `"ok":true`、`"service":"codex-remote-relay"` 和 `"e2e":[1]`。直接打开域名首页显示 404 属正常情况。此步骤只证明服务器入口可用，电脑还需单独连接。遇到证书错误不要继续，也不要关闭证书校验。
 
 ## 第四步　让 Windows 电脑连接服务器
 
 1. 双击新版电脑包中的 `start.cmd`，保留窗口。在电脑浏览器打开 `http://127.0.0.1:8788/pair`。旧桥接还在处理任务时用 `start-parallel.cmd`，确认地址为 `http://127.0.0.1:8798/pair`。保留原来的数据目录和 `state.json`。
 2. 展开「自建服务器中继 · 默认关闭」。希望下次桥接启动后继续连这台服务器，可先勾选「下次启动时自动连接这台中继」。保持未勾选时，退出桥接后需重新导入。
-3. 点「导入配置并连接」，选择刚下载的 `relay-config.json`。核对弹窗里的 HTTPS 域名与自己的完全一致，再点确认。只有显示「中继已连接」才能继续。
+3. 点「导入配置并连接」，选择刚下载的 `relay-config.json`。核对弹窗里的 HTTPS 域名与自己的完全一致，再点确认。请确认状态为「中继已连接 · 端到端加密 v1」。
 4. 点 **生成含中继的连接码**。配对页会更新二维码和连接码。这种方式不需要手机回传。之前的普通局域网码没有中继地址，请使用新码。
 
 ![电脑配对页的中继设置和生成按钮，使用示例域名](images/relay-desktop.png)
@@ -96,8 +111,8 @@ sudo bash CodexRemote-Relay-v1.9.0.sh export
 
 1. 手机打开「扫码连接电脑」，扫描新码。也可用「粘贴连接码或链接」或「从图片识别二维码」。新码只能成功使用一次，最长 10 分钟。不要把它交给别人。
 2. 如果手机在外网，核对域名，勾选「通过 … 配对并允许中继」，点「连接电脑」。如果手机仍在同一局域网，也可以先不勾选，完成局域网配对后进入「头像 → 连接设置 → 允许中继」，再次核对服务器域名。
-3. **确认中继真的能用**　打开「连接设置 → 连接策略」，选「仅中继」。若出现确认弹层，核对域名后点「允许使用此中继」。关闭 Wi-Fi 使用移动数据。看到「已连接 · HTTPS 中继」后，展开「高级连接信息」，确认「消息流」显示实时推送，且「上次响应」持续更新。这一步无需发消息。
-4. 通过后切回「自动」。同一局域网优先直连。有可用的点对点连接时优先用它。允许中继后，自动模式可以借助服务器协商直连，直连失败才通过中继传输业务内容。想尝试使用 STUN 查找跨网地址，可打开「准备跨网直连」。
+3. **确认中继真的能用**　打开「连接设置 → 连接策略」，选「仅中继」。若出现确认弹层，核对域名后点「允许使用此中继」。关闭 Wi-Fi 使用移动数据。看到「已连接 · 端到端加密中继」后，展开「高级连接信息」，确认「消息流」显示实时推送，且「上次响应」持续更新。这一步无需发消息。
+4. 通过后切回「自动」。同一局域网优先直连。有可用的点对点连接时优先用它。允许中继后，自动模式可以借助服务器协商直连，直连失败才通过中继传输业务内容。需要 STUN 地址查询时，先在电脑手动配置 CODEX_MOBILE_STUN，再允许手机「准备跨网直连」。默认没有外部 STUN 地址。
 
 ![手机端允许中继、核对域名和仅中继连接状态，均为离线演示](images/relay-phone.png)
 
@@ -110,11 +125,11 @@ sudo bash CodexRemote-Relay-v1.9.0.sh export
 **停止服务器或卸载**　Windows 再次双击 `relay-setup.cmd`，选 2 查看、3 下载配置、4 暂停、5 恢复、6 更新、7 卸载、8 恢复中断的更新。更新前换用新版本助手和随附脚本。暂停、更新或卸载会断开中继，建议先等任务结束。Linux 用户按需选择下面一行执行，不要逐行全部运行。
 
 ```bash
-sudo bash CodexRemote-Relay-v1.9.0.sh status
-sudo bash CodexRemote-Relay-v1.9.0.sh stop
-sudo bash CodexRemote-Relay-v1.9.0.sh start
-sudo bash CodexRemote-Relay-v1.9.0.sh update
-sudo bash CodexRemote-Relay-v1.9.0.sh uninstall
+sudo bash CodexRemote-Relay-v1.10.0.sh status
+sudo bash CodexRemote-Relay-v1.10.0.sh stop
+sudo bash CodexRemote-Relay-v1.10.0.sh start
+sudo bash CodexRemote-Relay-v1.10.0.sh update
+sudo bash CodexRemote-Relay-v1.10.0.sh uninstall
 ```
 
 重复安装同一域名会保留配置。更新先构建并检查新镜像，替换过程中若 HTTPS 未通过会尝试恢复原容器。卸载会移除专用容器和网络，保留 `/opt/codex-remote-relay`、证书卷 `codex-remote-https-data`、镜像与 Docker。它不会退订云服务器。停用后请自行核对云账单和安全组。若要释放服务器，请先按服务商流程安全清除保留的配置和证书。
@@ -135,8 +150,8 @@ sudo bash CodexRemote-Relay-v1.9.0.sh uninstall
 
 **手机验证失败或 401**　两端开启系统自动校时，检查配对是否被撤销，再生成新码。验证码、二维码、配置文件及原始日志都无需发给维护者。
 
-**升级中途服务器断电**　若提示更新中断，先保留加密备份，再用 Windows 助手选 8，或在 Linux 执行 `sudo bash CodexRemote-Relay-v1.9.0.sh recover`。恢复后选 2 检查。若进度无法确认，请勿删卷或重装，按[管理员恢复说明](../relay/README.md)处理。
+**升级中途服务器断电**　若提示更新中断，先保留加密备份，再用 Windows 助手选 8，或在 Linux 执行 `sudo bash CodexRemote-Relay-v1.10.0.sh recover`。恢复后选 2 检查。若进度无法确认，请勿删卷或重装，按[管理员恢复说明](../relay/README.md)处理。
 
 **配置泄露**　立即在电脑「断开并忘记」，暂停该中继并撤销不认识的设备。卸载会保留旧配置，不能用重装来换密钥。请在新的可信环境重新部署、重新配对，确认旧实例已停用。
 
-当前验证使用隔离测试数据，包括雷电 Android 14、临时证书、Caddy、HTTPS、WSS、WebRTC、断线恢复和文件传输。安装步骤已通过模拟回归，并在隔离的 Debian 13 虚拟机上验证 Docker 部署、更新、恢复与卸载。尚未用公开 Linux VPS 签发证书或完成跨运营商实测。
+当前验证使用隔离测试数据，包括雷电 Android 14、临时证书、Caddy、HTTPS、WSS、WebRTC、断线恢复和文件传输。本次安装器使用隔离的 Docker 命令替身验证部署、更新、恢复与卸载。尚未用公开 Linux VPS 签发证书或完成跨运营商实测。

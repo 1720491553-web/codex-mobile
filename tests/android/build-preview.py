@@ -49,8 +49,9 @@ with tempfile.TemporaryDirectory(prefix='test-', dir=out) as temp:
     if any(k in s for k in ('connection.open(', 'new URL(', 'dm.enqueue(')) or 'android.permission.INTERNET' in xml:
         raise ValueError('Real network code found')
     # Demo addresses and metrics exist only in the permission-free QA build.
+    s = s.replace('connection!=null && connection.device.legacyRelay;', 'getIntent().getBooleanExtra("oldRelay",false);')
     s = s.replace('connection.device.relay : "";', 'connection.device.relay : "https://relay.example.org";')
-    s = s.replace('cm==null?"等待连接":cm.label()', 'cm==null?(!online?"连接失败":connectionMode()==3?"HTTPS 中继":connectionMode()==2?"WebRTC 直连":"局域网直连"):cm.label()')
+    s = s.replace('cm==null?"等待连接":cm.label()', 'cm==null?(!online?"连接失败":connectionMode()==3?(legacyRelay()?"旧中继 · 未端到端加密":"端到端加密中继"):connectionMode()==2?"WebRTC 直连":"局域网直连"):cm.label()')
     s = s.replace('!online||cm==null||cm.latency<0?', '!online?"等待测量":cm==null?(connectionMode()==3?"86 ms":"12 ms"):cm.latency<0?')
     s = s.replace('cm==null?"正在检测网络":cm.network()', 'cm==null?(connectionMode()==3?"移动数据":"Wi-Fi · 同一网段"):cm.network()')
     s = s.replace('cm==null?"":cm.address()', 'cm==null?(connectionMode()==3?relayOrigin():"demo.example.org"):cm.address()')

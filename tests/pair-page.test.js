@@ -16,7 +16,7 @@ for (const fallback of [false, true]) test('pairing page • QR, clipboard, expi
   const get = id => { if (!elements.has(id)) elements.set(id,node()); return elements.get(id); };
   get('stun').checked=true;
   const document={getElementById:get,body:node(),createElement:node,addEventListener(){},execCommand(op){assert.equal(op,'copy');clipboard=buttonLink;return true;}};
-  const info = {ok:true,ready:true,ips:[{name:'<b>Example</b>',address:'127.0.0.1'}],port:49771,remote:'https://example.test',relayStatus:{state:'online',url:'https://example.test'},pending,accepted,devices:[]};
+  const info = {ok:true,ready:true,ips:[{name:'<b>Example</b>',address:'127.0.0.1'}],port:49771,remote:'https://example.test',relayStatus:{state:'online',url:'https://example.test',e2e:1},pending,accepted,devices:[]};
   async function fetch(url,opt){
     let data = info;
     if(url!=='/pair-info'){
@@ -48,6 +48,12 @@ for (const fallback of [false, true]) test('pairing page • QR, clipboard, expi
   assert.equal(get('copy').disabled,true);assert.equal(get('qrbox').textContent,'已配对');
   await get('devices').children[0].children[1].onclick();assert.equal(info.devices.length,0);
   await get('renew').onclick();await get('cancel').onclick();assert.equal(pending.length,0);assert.equal(get('copy').disabled,true);
+  assert.match(get('relayStatus').textContent,/端到端加密 v1/);
+  delete info.relayStatus.e2e;await timers[0]();
+  assert.equal(get('relayCode').disabled,true);assert.match(get('relayStatus').textContent,/未确认加密版本/);
+  info.relayStatus.legacy=true;await timers[0]();
+  assert.equal(get('relayCode').disabled,false);assert.match(get('relayStatus').textContent,/未端到端加密/);
+  assert.equal(get('rememberRelay').disabled,true);assert.equal(get('legacyRelay').checked,true);
 });
 test('management listener serves local assets and reports a one-use LAN claim without a token',async t=>{
   const f=await fixture({interfaces:net});t.after(()=>f.close());

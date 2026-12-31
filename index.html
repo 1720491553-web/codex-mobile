@@ -915,8 +915,7 @@ function renderItem(it, isLast){
     default: return '';
   }
 }
-function renderLive(t){
-  const list = (t && t.busy && t.liveFiles) ? t.liveFiles : [];
+function renderLive(t,list){
   if(!list.length) return '';
   const imgs=[], texts=[], rest=[];
   list.forEach((f, idx)=>{
@@ -929,7 +928,7 @@ function renderLive(t){
   if(imgs.length){
     html += '<div class="lc-section"><div class="lc-label"><span>过程图片</span><span>点击放大</span></div><div class="live-grid">';
     imgs.forEach(f=>{
-      const url = previewUrl(t.id, '__live', f.idx, Math.round(f.mtimeMs||0));
+      const url = previewUrl(t.id, '__live', f.idx, Math.round(f.mtimeMs||0))+(f.liveId?'&liveId='+enc(f.liveId):'');
       html += '<button class="live-img" data-view="'+esc(url)+'" data-vname="'+esc(f.name)+'"><img src="'+esc(url)+'" alt="'+esc(f.name)+'" loading="lazy" onerror="this.parentNode.style.display=\'none\'"><span class="li-badge '+(f.change==='new'?'':'mod')+'">'+(f.change==='new'?'新增':'修改')+'</span><span class="li-cap">'+esc(f.name)+'</span></button>';
     });
     html += '</div></div>';
@@ -953,23 +952,39 @@ function renderLive(t){
   html += '</div>';
   return html;
 }
-function collectFiles(t){
-  const map = new Map();
-  if(!t || !t.filesByTurn) return [];
-  for(const turnId of Object.keys(t.filesByTurn)){
-    const arr = t.filesByTurn[turnId] || [];
-    for(let idx=0; idx<arr.length; idx++){
-      const f=arr[idx];
-      map.set(f.path, {file:f, turnId, idx});
+function artifactRows(t){
+  const turns=new Map(), rows=new Map();
+  (t.items||[]).forEach((it,pos)=>{
+    if(!it.turnId)return;
+    if(!turns.has(it.turnId))turns.set(it.turnId,{replies:new Map(),finals:[]});
+    const turn=turns.get(it.turnId);turn.last=pos;
+    if(it.kind==='assistant' && it.id){
+      turn.replies.set(it.id,pos);
+      if(it.phase==='final_answer')turn.finals.push(pos);
     }
+  });
+  function put(turnId,file,idx,live){
+    if(!file)return;
+    const turn=turns.get(turnId);let pos;
+    if(turn){
+      if(file.assistantMessageId)pos=turn.replies.get(file.assistantMessageId);
+      else if(live)pos=turn.last;
+      else if(turn.finals.length===1)pos=turn.finals[0];
+      else if(turn.replies.size===1)pos=turn.replies.values().next().value;
+    }
+    if(pos===undefined){if(live)return;pos=-1;}
+    if(!rows.has(pos))rows.set(pos,{live:[],files:[]});
+    if(live)rows.get(pos).live.push({...file,idx});else rows.get(pos).files.push({file,turnId,idx});
   }
-  const list=Array.from(map.values());
-  list.sort((a,b)=>(b.file.mtimeMs||0)-(a.file.mtimeMs||0));
-  return list;
+  for(const [turnId,files] of Object.entries(t.filesByTurn||{})){
+    if(Array.isArray(files))files.forEach((f,idx)=>put(turnId,f,idx,false));
+  }
+  if(t.busy || t.externalBusy)(t.liveFiles||[]).forEach((f,idx)=>{
+    if(!f.turnId || f.turnId==='live' || f.turnId===t.turnId)put(t.turnId,f,idx,true);
+  });
+  return rows;
 }
-function renderFiles(t){
-  if(!t || t.busy) return '';
-  const list=collectFiles(t);
+function renderFiles(t,list,unassigned){
   if(!list.length) return '';
   const shown = S.showAllFiles ? list : list.slice(0, 4);
   let rows='';
@@ -985,7 +1000,7 @@ function renderFiles(t){
   });
   let more='';
   if(list.length>4) more = '<button class="fmore" data-show-files="1">'+(S.showAllFiles?'收起，只显示前 4 个':'查看全部 '+list.length+' 个文件')+'</button>';
-  return '<div class="files-card"><div class="fc-head"><div class="fc-ico"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></div><div><div class="fc-title">最终产物 <span class="fc-count">'+list.length+' 个文件</span></div><div class="fc-sub">需要时再点下载，保存前会再次确认</div></div></div><div class="fc-list">'+rows+'</div>'+more+'</div>';
+  return '<div class="files-card"><div class="fc-head"><div class="fc-ico"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></div><div><div class="fc-title">'+(unassigned?'未关联的历史文件':'本条回复的产物')+' <span class="fc-count">'+list.length+' 个文件</span></div><div class="fc-sub">需要时再点下载，保存前会再次确认</div></div></div><div class="fc-list">'+rows+'</div>'+more+'</div>';
 }
 function emptyStateHTML(){
   const cwd = (S.state && S.state.cwd) || '';
@@ -1010,19 +1025,19 @@ function renderMessages(forceBottom){
   const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
   if(!t){ box.innerHTML=emptyStateHTML(); return; }
   const items=t.items||[];
-  if(!items.length && !t.busy && !collectFiles(t).length){ box.innerHTML=emptyStateHTML(); return; }
-  let html='';
+  const rows=artifactRows(t);
+  if(!items.length && !t.busy && !rows.size){ box.innerHTML=emptyStateHTML(); return; }
+  const cards=pos=>{const row=rows.get(pos);return row?renderLive(t,row.live)+renderFiles(t,row.files,pos===-1):'';};
+  let html=cards(-1);
   let traceBuf=[];
   const flushTrace=(isTail)=>{ if(traceBuf.length){ html += renderTraceGroup(traceBuf, !!isTail); traceBuf=[]; } };
   for(let i=0;i<items.length;i++){
     const it=items[i];
-    if(isTraceItem(it)){ traceBuf.push(it); continue; }
-    flushTrace(false);
-    html += renderItem(it, i===items.length-1);
+    if(isTraceItem(it)){ traceBuf.push(it); if(!rows.has(i))continue;flushTrace(false); }
+    else {flushTrace(false);html += renderItem(it, i===items.length-1);}
+    html += cards(i);
   }
   flushTrace(true);
-  html += renderLive(t);
-  html += renderFiles(t);
   if(t.error) html += '<div class="sysline err">⚠ '+esc(t.error)+'</div>';
   if(t.notice && !t.busy) html += '<div class="sysline warn">'+esc(t.notice)+'</div>';
   box.innerHTML=html;
@@ -1814,22 +1829,22 @@ function connectSSE(){
   es.addEventListener('threads', e=>{ try{ const d=JSON.parse(e.data); if(S.state){ S.state.threads=d.threads; S.state.currentThreadId=d.currentThreadId; } S.threads=d.threads||S.threads; renderDrawerList(); if(S.page==='projects') renderProjectsPage(); }catch(err){} });
   es.addEventListener('threadname', e=>{ try{ const d=JSON.parse(e.data); if(S.thread && d.threadId===S.thread.id){ S.thread.title=d.title; } const th=(S.threads||[]).find(x=>x.id===d.threadId); if(th) th.title=d.title; updateHeader(); renderDrawerList(); }catch(err){} });
   es.addEventListener('item', e=>{
-    try{ const d=JSON.parse(e.data); const t=S.thread; if(!t || d.threadId!==t.id) return; const idx=t.items.findIndex(x=>x.id===d.item.id); if(idx>=0) t.items[idx]=Object.assign({},t.items[idx],d.item); else t.items.push(d.item); scheduleRender(); }catch(err){}
+    try{ const d=JSON.parse(e.data); const t=S.thread; if(!t || d.threadId!==t.id) return; const idx=t.items.findIndex(x=>x.id===d.item.id && (!d.item.turnId || x.turnId===d.item.turnId)); if(idx>=0) t.items[idx]=Object.assign({},t.items[idx],d.item); else t.items.push(d.item); scheduleRender(); }catch(err){}
   });
   es.addEventListener('delta', e=>{
-    try{ const d=JSON.parse(e.data); const t=S.thread; if(!t || d.threadId!==t.id) return; const it=t.items.find(x=>x.id===d.itemId); if(!it) return; if(d.field==='output') it.output=(it.output||'')+(d.delta||''); else it.text=(it.text||'')+(d.delta||''); scheduleRender(); }catch(err){}
+    try{ const d=JSON.parse(e.data); const t=S.thread; if(!t || d.threadId!==t.id) return; const it=t.items.find(x=>x.id===d.itemId && (!d.turnId || x.turnId===d.turnId)); if(!it) return; if(d.field==='output') it.output=(it.output||'')+(d.delta||''); else it.text=(it.text||'')+(d.delta||''); scheduleRender(); }catch(err){}
   });
   es.addEventListener('turn', e=>{
     try{
       const d=JSON.parse(e.data); const t=S.thread; if(!t || d.threadId!==t.id) return;
-      const wasBusy=t.busy; t.busy=!!d.busy; if(d.turnId) t.turnId=d.turnId;
+      const wasBusy=t.busy; t.busy=!!d.busy; if(t.busy && d.turnId!==t.turnId)t.liveFiles=[]; if(d.turnId || t.busy)t.turnId=d.turnId;
       if(t.busy){ if(!wasBusy){ S.busySince=Date.now(); S.following=true; S.showAllFiles=false; } }
       else { t.error=d.error||null; t.liveFiles=[]; if(wasBusy) S.expanded={}; }
       scheduleRender(); if(!d.busy && wasBusy) refreshThreads();
     }catch(err){}
   });
-  es.addEventListener('livefiles', e=>{ try{ const d=JSON.parse(e.data); const t=S.thread; if(!t || d.threadId!==t.id) return; t.liveFiles=d.files||[]; scheduleRender(); }catch(err){} });
-  es.addEventListener('files', e=>{ try{ const d=JSON.parse(e.data); const t=S.thread; if(!t || d.threadId!==t.id) return; if(!t.filesByTurn) t.filesByTurn={}; t.filesByTurn[d.turnId]=d.files; t.liveFiles=[]; S.library=null; scheduleRender(); }catch(err){} });
+  es.addEventListener('livefiles', e=>{ try{ const d=JSON.parse(e.data); const t=S.thread; if(!t || d.threadId!==t.id || (d.turnId && d.turnId!==t.turnId)) return; t.liveFiles=d.files||[]; scheduleRender(); }catch(err){} });
+  es.addEventListener('files', e=>{ try{ const d=JSON.parse(e.data); const t=S.thread; if(!t || d.threadId!==t.id) return; if(!t.filesByTurn) t.filesByTurn={}; t.filesByTurn[d.turnId]=d.files; if(d.turnId===t.turnId)t.liveFiles=[]; S.library=null; scheduleRender(); }catch(err){} });
   es.addEventListener('notice', e=>{ try{ const d=JSON.parse(e.data); if(d.text) toast(d.text); }catch(err){} });
 }
 

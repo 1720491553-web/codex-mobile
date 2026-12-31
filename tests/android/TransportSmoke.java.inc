@@ -140,8 +140,31 @@ public class MainActivity extends Activity {
             again.close();
             boolean https=fixture("tls",null).getBoolean("enabled");
             if(https){show("HTTPS pairing");profile=HttpTransport.pair(PairingCode.parse(fixture("relay",null).getString("code")),null,true);}
+            if(https){
+                require(!profile.legacyRelay);
+                JSONObject saved=new JSONObject(profile.encode());saved.remove("relayVersion");
+                require(!DeviceProfile.parse(saved.toString()).legacyRelay);
+                for(Object version:new Object[]{2,0.5,"0",JSONObject.NULL}){
+                    saved.put("relayVersion",version);require(DeviceProfile.parse(saved.toString())==null);
+                }
+            }
             routing(profile,payload);
-            show("PASS · LAN + WebRTC · SSE · 620000 B · reconnect\n"+candidates+(https?"\nHTTPS + WSS · routing · SSE resume · files\nAuto fallback · revoke during setup":""));
+            if(https){
+                show("Require E2E before compatibility opt-in");
+                PairingCode compat=PairingCode.parse(fixture("compat",null).getString("code"));
+                require(compat.legacyRelay);
+                try(RelayTransport sealed=new RelayTransport(profile,null)){
+                    try{sealed.verify();throw new IllegalStateException();}catch(IOException expected){}
+                }
+                show("Explicit legacy approval");
+                DeviceProfile legacy=HttpTransport.pair(compat,null,true);
+                require(legacy.legacyRelay);
+                try(RelayTransport client=new RelayTransport(DeviceProfile.parse(legacy.encode()),null)){
+                    require(client.label().contains("未端到端加密"));client.verify();
+                    require(get(client,"/api/connection",null).optBoolean("ok"));
+                }
+            }
+            show("PASS · LAN + WebRTC · SSE · 620000 B · reconnect\n"+candidates+(https?"\nE2E + legacy · routing · SSE resume · files\nAuto fallback · revoke during setup":""));
             fixture("result",new JSONObject().put("ok",true).put("step",step));
         } catch(Throwable error){
             String name=error.getClass().getSimpleName();String stage=step;

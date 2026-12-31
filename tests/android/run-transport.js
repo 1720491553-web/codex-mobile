@@ -32,8 +32,8 @@ async function main(){
     throw Error('No peer candidates in fixture');
   };
   let service,edge,publicPort,config;
-  async function attach(){
-    await management(f,'relay/start',{config,remember:false});
+  async function attach(legacy=false){
+    await management(f,'relay/start',{config,remember:false,legacy});
     await until(async()=>service.connected() && (await fetch(f.pair+'/pair-info').then(r=>r.json())).relayStatus.state==='online');
   }
   let finish;const done=new Promise(r=>{finish=r;});let timer;
@@ -50,6 +50,10 @@ async function main(){
       if(tls && req.url==='/api/fixture/relay')return send(200,await management(f,'create',{relay:true}));
       if(tls && req.url==='/api/fixture/unplug'){await management(f,'relay/stop',{});await until(()=>!service.connected());return send(200,{ok:true});}
       if(tls && req.url==='/api/fixture/restore'){await attach();return send(200,{ok:true});}
+      if(tls && req.url==='/api/fixture/compat'){
+        await management(f,'relay/stop',{});await until(()=>!service.connected());await attach(true);
+        return send(200,await management(f,'create',{relay:true}));
+      }
       const chunks=[];for await(const chunk of req){if(chunk.length>8192)throw Error();chunks.push(chunk);}
       const value=JSON.parse(Buffer.concat(chunks).toString());
       if(drawn && req.url==='/api/fixture/draw'){send(200,{ok:true});drawn(value);return;}

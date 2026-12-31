@@ -9,7 +9,7 @@ function liveTrials(f,transport,finish,history){
   if(history)history.install(f);else f.updates.set('alpha',th);
   const live={id:'fixture-desktop',status:'inProgress',items:[{type:'agentMessage',id:'desktop-live',text:'电脑进度 '}]};
   let expected=0, before=0;const samples=[];
-  const labels={lan:'局域网直连',p2p:'WebRTC 直连',relay:'HTTPS 中继'};
+  const labels={lan:'局域网直连',p2p:'WebRTC 直连',relay:'端到端加密中继'};
   const push=(type,obj)=>f.notify(type,{threadId:'alpha',turnId:'fixture-mobile',...obj});
   const advance=k=>{
     before=performance.now();

@@ -1,6 +1,6 @@
 {
   "name": "codex-mobile",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "连接原生 Android 客户端和 Windows 电脑，配对、排查连接与管理可选的自建中继。",
   "author": {
     "name": "Codex Remote contributors"
@@ -17,7 +17,7 @@
   "interface": {
     "displayName": "Codex 远程",
     "shortDescription": "从安卓手机连接这台电脑上的 Codex",
-    "longDescription": "在电脑上准备一次性连接码，使用局域网或 WebRTC 直连手机。支持按需启用自己的 HTTPS 中继。安装后请手动启动电脑端。",
+    "longDescription": "在电脑上准备一次性连接码，使用局域网或 WebRTC 直连手机。自建中继默认使用端到端加密，文件跟随生成它的回复。安装后请手动启动电脑端。",
     "developerName": "Codex Remote contributors",
     "category": "Productivity",
     "capabilities": [

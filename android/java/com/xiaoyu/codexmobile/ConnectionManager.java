@@ -191,7 +191,7 @@ final class ConnectionManager implements AutoCloseable {
                     }
                     if(!relayAllowed() || g!=generation.get())throw new IOException();
                     return use(relay,net,g,before);
-                }catch(Exception e){relay.close();check(g);throw failure("中继不可用，请检查服务器、电脑连接和配对状态");}
+                }catch(Exception e){relay.close();check(g);throw failure(device.legacyRelay?"旧中继未端到端加密，连接失败":"端到端中继不可用，请核对三端版本、配对和时间。未降级");}
             }
             if(legacy)throw failure(device.relay.isEmpty()?quiet(problem,"请连接原来的局域网，或重新扫码"):"旧版远程地址已暂停，请使用新版连接码配对");
             throw failure(HELP+(!relayAllowed()?" 中继未启用。":""));

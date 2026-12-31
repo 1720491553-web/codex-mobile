@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
 const pins = {
-  'LICENSE': '350c2c5758d22b3377b7ee8aaa4e14854641d0a8366aad0ec4a8f2cfd094c2bc',
+  'LICENSE': 'e0862ffc9fd3275f33fee7e617e9a0c248e6ee862834edd7d95da179466942cc',
   'licenses/v1.8.0-MIT.txt': 'de690fc6fbf82f1cbde0a9b2b6e04c6726eef7ace7d5597b8e25bbdcb5bd3dc6',
 };
 function check(root = path.resolve(__dirname,'..')) {

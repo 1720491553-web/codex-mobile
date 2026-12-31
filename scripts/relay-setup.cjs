@@ -5,7 +5,7 @@ const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const {randomBytes,createHash} = require('node:crypto');
 const readline = require('node:readline/promises');
-const filename = 'CodexRemote-Relay-v1.9.0.sh';
+const filename = 'CodexRemote-Relay-v1.10.0.sh';
 const actions = ['install','status','export','stop','start','update','uninstall','recover'];
 function validDomain(name) {
   const labels = name.split('.');
@@ -96,7 +96,7 @@ async function main(){
     const domain=action==='install'?(await ask('已经指向服务器的中继域名，例如 relay.example.org')).toLowerCase():'';
     validate(action,user,host,port,domain);
     console.log('\n服务器 '+user+'@'+host+'（端口 '+port+'）'+(domain?'  中继域名 '+domain:''));
-    if(action==='install')console.log('将使用 Docker 启动专用中继和 Caddy，占用 TCP 80、443。缺少系统组件时会在服务器再次提示。\n中继服务器可以读取转发的消息、文件和命令结果。请仅使用你信任的服务器。');
+    if(action==='install')console.log('将使用 Docker 启动专用中继和 Caddy，占用 TCP 80、443。缺少系统组件时会在服务器再次提示。\nv1.10.0 默认端到端加密，服务器可见地址与流量信息。旧协议未端到端加密。请核对域名。');
     if(action==='recover'||action==='update'||action==='stop'||action==='uninstall')console.log('执行期间，依赖中继的设备会断开连接。');
     if((await ask('核对无误输入 yes 继续，其他输入退出'))!=='yes')return console.log('已取消，未连接服务器。');
     settings={action,user,host,port,domain,source,run:command,local:process.env.LOCALAPPDATA};

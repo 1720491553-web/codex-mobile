@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const env = process.env;
-const release = '1.9.0';
+const release = '1.10.0';
 const base = fs.existsSync(path.join(__dirname, 'bridge')) ? path.join(__dirname, 'bridge') : path.resolve(__dirname, '..', '..');
 
 function port(name, defaults) {
@@ -33,7 +33,7 @@ async function main() {
   if (parallel) configureParallel(env);
   const api = port('CODEX_MOBILE_PORT', 8787), pair = port('CODEX_MOBILE_PAIR_PORT', 8788);
   if (api === pair) throw new Error('服务和配对页需要使用不同端口。');
-  for (const file of ['server.js', 'lib/config.js', 'lib/thread-store.js', 'pair.html', 'index.html', 'qrcode.js', 'codex-icon.png', 'codex-cloud.png', 'docs/relay.md','relay/README.md','desktop/connection/relay-guide.js','docs/images/relay-steps.png','docs/images/relay-desktop.png','docs/images/relay-phone.png', 'shared/relay-protocol.js','desktop/connection/connection-manager.js','desktop/connection/pairing-ui.js','desktop/connection/webrtc-transport.js','desktop/connection/pairing-code.js','desktop/connection/device-auth.js','desktop/connection/relay-client.js','desktop/connection/sse-resume.js','desktop/connection/desktop-follow.js']) {
+  for (const file of ['server.js', 'lib/config.js', 'lib/artifacts.js', 'lib/thread-store.js', 'pair.html', 'index.html', 'qrcode.js', 'codex-icon.png', 'codex-cloud.png', 'docs/relay.md','relay/README.md','desktop/connection/relay-guide.js','docs/images/relay-steps.png','docs/images/relay-desktop.png','docs/images/relay-phone.png', 'shared/relay-protocol.js','desktop/connection/connection-manager.js','desktop/connection/pairing-ui.js','desktop/connection/webrtc-transport.js','desktop/connection/pairing-code.js','desktop/connection/device-auth.js','desktop/connection/relay-client.js','desktop/connection/relay-e2e.js','desktop/connection/sse-resume.js','desktop/connection/desktop-follow.js']) {
     if (!fs.existsSync(path.join(base, file))) throw new Error('缺少 ' + file + '，请完整解压电脑端 Skill。');
   }
   try {
@@ -46,7 +46,7 @@ async function main() {
     try { load(name); } catch { throw new Error('无法加载 ' + name + '。请使用 Windows x64 和完整 Skill，源码用户需先运行 npm ci --ignore-scripts。'); }
   }
   if (process.argv.includes('--check') || process.argv.includes('-Check')) {
-    console.log('OK · Codex 远程 '+release+' · WebRTC · WSS · jsQR · Node ' + process.version + ' · SQLite · 服务 '+api+' · 配对 '+pair+' · 桥接文件齐全。未启动服务。');
+    console.log('OK · Codex 远程 '+release+' · WebRTC · WSS + E2E v1 · jsQR · Node ' + process.version + ' · SQLite · 服务 '+api+' · 配对 '+pair+' · 桥接文件齐全。未启动服务。');
     return;
   }
   if (parallel) console.log('独立运行新版桥接。保留旧版进程和配对数据。请勿在两个桥接中同时编辑同一对话。');

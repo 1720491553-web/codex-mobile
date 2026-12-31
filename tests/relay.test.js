@@ -22,7 +22,7 @@ async function setup(t) {
   t.after(async()=>{await f.close();await service.close();});
   const info=()=>fetch(f.pair+'/pair-info').then(r=>r.json());
   assert.equal((await info()).relayStatus.state,'off');assert.equal(service.connected(),false);
-  await management(f,'relay/start',{config,remember:true});
+  await management(f,'relay/start',{config,legacy:true});
   await waitFor(async()=>(await info()).relayStatus.state==='online');
   const page=await info();assert.equal(JSON.stringify(page).includes(secret),false);assert.equal(page.remote,url);
   const localOnly=decode((await management(f,'create',{})).code);assert.equal(localOnly.relay.url,'');
@@ -48,7 +48,7 @@ test('configuration requires a valid HTTPS origin and relay exposes only authori
   assert.equal(allowed({method:'GET',path:'/pair-info',length:0}),false);
   assert.equal(allowed({method:'GET',path:'/api/state',length:0}),false);
 });
-test('opt-in VPS relay • outbound Windows connection, verified requests, SSE, binary files and shutdown',{timeout:25000},async t=>{
+test('explicit legacy VPS relay • outbound Windows connection, verified requests, SSE, binary files and shutdown',{timeout:25000},async t=>{
   const {f,info,service,call,gate,url,hash}=await setup(t);
   assert.equal((await fetch(url+'/healthz')).status,200);assert.equal((await fetch(url+'/api/state')).status,403);
   assert.equal((await fetch(url+'/pair-info',{headers:gate})).status,400);
@@ -67,7 +67,8 @@ test('opt-in VPS relay • outbound Windows connection, verified requests, SSE, 
   const settings=await call('/api/settings',{threadId:'alpha',effort:'low'});assert.equal(settings.status,200);await settings.json();
   while(!received.includes('event: settings'))received+=(await reader.read()).value;
   cancel.abort();assert.ok(!f.calls.includes('turn/start'));
-  assert.equal(existsSync(path.join(f.dataDir,'relay-client.json')),true);
+  assert.equal(existsSync(path.join(f.dataDir,'relay-client.json')),false);
+  assert.equal((await info()).relayStatus.legacy,true);
   await management(f,'relay/stop',{});await waitFor(()=>!service.connected());
   assert.equal((await info()).relayStatus.state,'off');assert.equal(existsSync(path.join(f.dataDir,'relay-client.json')),false);
   assert.equal((await call('/api/state')).status,503);

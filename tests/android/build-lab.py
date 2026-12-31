@@ -12,15 +12,16 @@ with tempfile.TemporaryDirectory(dir=out) as folder:
  shutil.copytree(root/'licenses',work/'licenses')
  rel=Path('android/java/com/xiaoyu/codexmobile'); src=work/rel;src.mkdir(parents=True)
  shutil.copytree(root/'android/res',work/'android/res')
- for name in ('PairingCode','PairingLink','DeviceProfile','PendingTasks','RemoteTransport','HttpTransport','WebRtcTransport','ConnectionManager','NetworkMonitor'):
+ for name in ('PairingCode','PairingLink','DeviceProfile','PendingTasks','RemoteTransport','RelayEnvelope','HttpTransport','WebRtcTransport','ConnectionManager','NetworkMonitor'):
   text=(root/rel/(name+'.java')).read_text('utf8')
   if name=='PairingCode':text=text.replace('return a==10 ||','return ip.equals("127.0.0.1") || a==10 ||')
   if name=='HttpTransport':text=text.replace('URL url=new URL(origin+path);','if (!(origin.startsWith("http://127.0.0.1:") || origin.startsWith("https://127.0.0.1:"))) throw new IOException(); URL url=new URL(origin+path);')
+  if name=='HttpTransport':text=text.replace('URL url=new URL(origin+route);','if (!origin.startsWith("https://127.0.0.1:"))throw new IOException(); URL url=new URL(origin+route);')
   (src/(name+'.java')).write_bytes(text.encode())
  live=os.environ.get('CODEX_LAB_LIVE')
  if live:
   assert live in ('lan','p2p','relay')
-  for name in ('PairingActivity','ScanActivity','PairingQr','Glyph','SystemBars','DeviceDownloads','FileContent','CaptureProvider','LiveCursor'):
+  for name in ('PairingActivity','ScanActivity','PairingQr','Glyph','SystemBars','DeviceDownloads','FileContent','CaptureProvider','LiveCursor','ArtifactIndex'):
    shutil.copyfile(root/rel/(name+'.java'),src/(name+'.java'))
   test=(root/rel/'MainActivity.java').read_text('utf-8-sig')
   block=(root/'tests/android/LiveDraw.java.inc').read_text('utf8').replace('LAB_PORT',str(port)).replace('LAB_TRANSPORT',live)

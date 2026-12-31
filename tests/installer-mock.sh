@@ -14,7 +14,8 @@ install(){
 curl(){
   [[ -f container-codex-remote-https && -f container-codex-remote-relay ]] || return 1
   [[ $(<container-codex-remote-https) == running && $(<container-codex-remote-relay) == running ]] || return 1
-  printf '{"ok":true,"service":"codex-remote-relay"}\n'
+  if [[ -f old-protocol ]];then printf '{"ok":true,"service":"codex-remote-relay"}\n';return;fi
+  printf '{"ok":true,"service":"codex-remote-relay","e2e":[1]}\n'
 }
 docker(){
   local cmd=$1 sub=${2:-} last=${!#} name arg

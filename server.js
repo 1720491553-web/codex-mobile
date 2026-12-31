@@ -7,6 +7,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const config = require('./lib/config');
+const artifacts = require('./lib/artifacts');
 const { ConnectionManager } = require('./desktop/connection/connection-manager');
 const { createDesktopFollower, desktopRunning } = require('./desktop/connection/desktop-follow');
 const { EventJournal, TaskIndex } = require('./desktop/connection/sse-resume');
@@ -201,7 +202,7 @@ saveState();
 function threadRuntime(id, cwd) {
   let t = T.get(id);
   if (!t) {
-    t = { id, cwd: cwd || state.cwd, title: '', model: null, effort: null, items: [], itemIndex: new Map(), busy: false, turnId: null, startedAt: null, error: null, notice: null, tokenUsage: null, itemsLoaded: false, snapshotBefore: null, filesByTurn: state.threadFiles[id] || {}, liveFiles: [], liveMap: new Map(), liveTimer: null, hasTurnDiff: false, turnDiffFiles: [], attached: false, readOnly: false, hasRollout: false, releaseTimer: null };
+    t = { id, cwd: cwd || state.cwd, title: '', model: null, effort: null, items: [], itemIndex: new Map(), busy: false, turnId: null, startedAt: null, error: null, notice: null, tokenUsage: null, itemsLoaded: false, snapshotBefore: null, filesByTurn: state.threadFiles[id] || {}, liveFiles: [], liveMap: new Map(), anchors:new Map(), desktopFiles:new Map(), itemChanges:new Map(), liveTimer: null, hasTurnDiff: false, turnDiffFiles: [], attached: false, readOnly: false, hasRollout: false, releaseTimer: null };
     T.set(id, t);
   }
   return t;
@@ -214,7 +215,7 @@ function pubThread(t) {
     busy: t.busy, externalBusy: !!t.externalBusy, turnId: t.turnId, startedAt: t.startedAt, error: t.error,
     notice: archived ? archivedNotice : t.notice, readOnly: archived || !!t.readOnly || !!t.externalBusy, archived,
     tokenUsage: t.tokenUsage, effort: t.effort || state.defaultEffort, model: t.model || state.defaultModel,
-    items: t.items, filesByTurn: t.filesByTurn, liveFiles: t.busy ? (t.liveFiles || []) : [] };
+    items: t.items, ...artifacts.snapshot(t) };
 }
 function pubState() { return { ...settingsPayload(), ...threadListsPayload() }; }
 function activeCwd() { return cleanThreadCwd(T.get(state.currentThreadId)?.cwd || index.map[state.currentThreadId]?.cwd || state.cwd); }
@@ -306,12 +307,10 @@ function filesFromUnifiedDiff(diff, cwd) {
   const seen = new Set();
   for (const e of entries) {
     if (!e || e.deleted || !e.rel) continue;
-    const full = path.resolve(cwd || state.cwd, e.rel);
-    if (!childOf(cwd || state.cwd,full) || seen.has(full) || !exposedFile(full)) continue;
-    seen.add(full);
-    let st;
-    try { st = fs.statSync(full); if (!st.isFile() || st.size > 300 * 1024 * 1024) continue; } catch (err) { continue; }
-    out.push({ path: full, rel: e.rel, name: path.basename(full), size: st.size, mtimeMs: st.mtimeMs, change: e.change });
+    const file=historyFile(cwd || state.cwd,e.rel,e.change);
+    if(!file || seen.has(file.path))continue;
+    seen.add(file.path);
+    out.push(file);
   }
   out.sort((x, y) => y.mtimeMs - x.mtimeMs);
   return out.slice(0, 80);
@@ -345,6 +344,62 @@ function makeLiveFile(full, a, change, turnId) {
   }
   return f;
 }
+function publishLive(t) {
+  if(!t.turnId)return;
+  const files=artifacts.bind(t.liveFiles,t.turnId,artifacts.replies(t.items),t.anchors,true);
+  broadcast('livefiles',{threadId:t.id,turnId:t.turnId,files});
+}
+function saveTurnFiles(t,turnId,files) {
+  if(!turnId || Object.hasOwn(Object.prototype,turnId))return;
+  t.filesByTurn[turnId]=files;
+  if (!state.threadFiles[t.id])state.threadFiles[t.id]={};
+  state.threadFiles[t.id][turnId]=files;
+  libraryCache.at=0;
+}
+function historyFile(cwd,name,change) {
+  const full=path.resolve(cwd,name);
+  if(!childOf(cwd,full) || !exposedFile(full))return null;
+  try {
+    if(!childOf(fs.realpathSync(cwd),fs.realpathSync(full)))return null;
+    const st=fs.statSync(full);
+    if(st.size>300*1024*1024)return null;
+    const rel=path.relative(cwd,full).split(path.sep).join('/');
+    if(rel.split('/').some(x=>IGNORE_DIRS.has(x) || x.startsWith('.')))return null;
+    return {path:full,name:path.basename(full),rel,change,size:st.size,mtimeMs:st.mtimeMs};
+  }catch{return null;}
+}
+function mergeChanges(t,changes,files,anchors) {
+  const known=new Set(files.map(f=>f?.path));
+  for(const [name,mark] of changes){
+    const file=historyFile(t.cwd,name,mark.change);
+    if(!file)continue;
+    if(!anchors.get(file.path)?.owner)anchors.set(file.path,{...mark,size:file.size,mtimeMs:file.mtimeMs});
+    if(!known.has(file.path) && files.length<80){files.push(file);known.add(file.path);}
+  }
+}
+function syncDesktopFiles(t,turns,active) {
+  let index,changed=false,persist=false;
+  if(t.liveFiles.length && (!active || t.turnId!==turns.at(-1)?.id)){clearLive(t);changed=true;}
+  for(const turn of turns){
+    if(!turn.id || Object.hasOwn(Object.prototype,turn.id))continue;
+    const live=active && turn===turns.at(-1);
+    const changes=artifacts.changes(turn);
+    if(!changes.size && !t.desktopFiles.has(turn.id))continue;
+    const key=JSON.stringify([live,[...changes],(turn.items||[]).filter(it=>it.type==='agentMessage').map(it=>[it.id,it.phase])]);
+    if(t.desktopFiles.get(turn.id)===key)continue;
+    t.desktopFiles.set(turn.id,key);
+    const anchors=new Map(),files=live?[]:[...(t.filesByTurn[turn.id]||[])];
+    mergeChanges(t,changes,files,anchors);
+    if(live){t.anchors=anchors;t.liveFiles=files;changed=true;continue;}
+    if(!files.length)continue;
+    index??=artifacts.replies(t.items);
+    const bound=artifacts.bind(files,turn.id,index,anchors);
+    if(JSON.stringify(bound)===JSON.stringify(t.filesByTurn[turn.id]))continue;
+    saveTurnFiles(t,turn.id,bound);changed=persist=true;
+  }
+  if(persist)saveState();
+  return changed;
+}
 function clearLive(t) {
   if (t.liveTimer) { clearInterval(t.liveTimer); t.liveTimer = null; }
   t.liveFiles = []; t.liveMap = new Map();
@@ -352,11 +407,11 @@ function clearLive(t) {
 async function pollLive(t) {
   if (!t.busy || !t.snapshotBefore || t.snapshotBefore.complete === false) return;
   let after;
-  if (t.scanInFlight || t.hasTurnDiff) return;
+  if (t.scanInFlight || t.hasTurnDiff || t.hasFileChanges) return;
   const before = t.snapshotBefore, watch = t.liveTimer;
   t.scanInFlight = true;
   try { after = await scanFiles(t.cwd); } catch (e) { return; } finally { t.scanInFlight = false; }
-  if (closing || !t.busy || watch !== t.liveTimer || before !== t.snapshotBefore || t.hasTurnDiff) return;
+  if (closing || !t.busy || watch !== t.liveTimer || before !== t.snapshotBefore || t.hasTurnDiff || t.hasFileChanges) return;
   if (after.complete === false) return;
   const turnStart = t.startedAt || Date.now();
   let changed = false;
@@ -374,7 +429,8 @@ async function pollLive(t) {
   }
   if (changed) {
     t.liveFiles = Array.from(t.liveMap.values()).sort((x, y) => y.mtimeMs - x.mtimeMs).slice(0, 60);
-    broadcast('livefiles', { threadId: t.id, files: t.liveFiles });
+    artifacts.observe(t,t.liveFiles);
+    publishLive(t);
     log('live files', t.id, t.liveFiles.length);
   }
 }
@@ -450,7 +506,7 @@ async function boot() {
   log('spawning app-server', CODEX);
   const instance = startAppServer();
   try {
-    await rpc('initialize', { clientInfo: { name: 'codex-mobile', version: '1.9.0', title: 'Codex Remote' }, capabilities: {} }, 30000);
+    await rpc('initialize', { clientInfo: { name: 'codex-mobile', version: '1.10.0', title: 'Codex Remote' }, capabilities: {} }, 30000);
     sendRaw({ jsonrpc: '2.0', method: 'initialized', params: {} });
     appReady = true; booting = false;
     try {
@@ -622,7 +678,7 @@ async function buildLibrary(force) {
           mtimeMs: f.mtimeMs || 0,
           isImage: IMG_EXT.has(ext),
           isText: TEXT_EXT.has(ext),
-          source: 'artifact',
+          source: 'artifact',threadId,turnId,assistantMessageId:f.assistantMessageId||'',
         });
       });
     }
@@ -690,11 +746,12 @@ function normItem(raw) {
   }
 }
 
+function itemKey(turnId,id){return JSON.stringify([turnId||'',id]);}
 function upsertItem(t, raw, turnId) {
   const n = normItem(raw);
   if (!n) return null;
   if (turnId) n.turnId = turnId;
-  const prev = t.itemIndex.get(n.id);
+  const prev = t.itemIndex.get(itemKey(turnId,n.id));
   if (prev) {
     if (n.kind === 'assistant' && !n.text && prev.text) n.text = prev.text;
     if (n.kind === 'reasoning' && !n.text && prev.text) n.text = prev.text;
@@ -704,19 +761,19 @@ function upsertItem(t, raw, turnId) {
     return prev;
   }
   t.items.push(n);
-  t.itemIndex.set(n.id, n);
+  t.itemIndex.set(itemKey(turnId,n.id), n);
   return n;
 }
 
 function deltaItem(t, itemId, kind, delta, turnId) {
   if (!itemId || !delta) return null;
-  let it = t.itemIndex.get(itemId);
+  let it = t.itemIndex.get(itemKey(turnId,itemId));
   if (!it) {
     it = { id: itemId, kind, text: '', turnId: turnId || null };
     t.items.push(it);
-    t.itemIndex.set(itemId, it);
+    t.itemIndex.set(itemKey(turnId,itemId), it);
     // Some providers start with a delta. Older clients need an item before that first delta.
-    broadcast('item', { threadId:t.id, item:it });
+    broadcast('item', { threadId:t.id, turnId:it.turnId, item:it });
   }
   it.text = (it.text || '') + delta;
   return it;
@@ -748,18 +805,31 @@ function handleServerRequest(msg) {
 }
 
 async function computeFiles(t, turnId) {
+  const observed=t.liveFiles.slice();
   clearLive(t);
-  t.liveFiles = [];
-  broadcast('livefiles', { threadId: t.id, files: [] });
+  broadcast('livefiles', { threadId: t.id, turnId, files: [] });
+  const anchors=t.anchors, changes=t.itemChanges, hasDiff=t.hasTurnDiff;
   let diff = [];
   if (t.hasTurnDiff) {
     // 以 Codex 返回的回合 diff 为准：只包含这个会话这一轮真正改动的文件
     diff = (t.turnDiffFiles || []).slice(0, 80);
+  } else if (t.hasFileChanges) {
+    // If we have per-turn evidence, a scan could add files from another task in this workspace.
+    mergeChanges(t,changes,diff,anchors);
   } else if (t.snapshotBefore && t.snapshotBefore.complete !== false) {
     let after;
     const before = t.snapshotBefore;
     try { after = await scanFiles(t.cwd); } catch { log('scan after fail'); return; }
-    if (closing || t.busy || before !== t.snapshotBefore || (t.turnId && turnId !== t.turnId)) return;
+    if (closing)return;
+    if(t.busy || before!==t.snapshotBefore || (t.turnId && turnId!==t.turnId)){
+      // A later turn owns the workspace now. Keep only evidence collected before that switch.
+      const captured=observed.map(({snippet,isImage,...file})=>file);
+      if(turnId && captured.length && !t.filesByTurn[turnId]?.length){
+        const files=artifacts.bind(captured,turnId,artifacts.replies(t.items),anchors);
+        saveTurnFiles(t,turnId,files);saveState();broadcast('files',{threadId:t.id,turnId,files});
+      }
+      return;
+    }
     if (after.complete !== false) {
       const turnStart = t.startedAt || Date.now();
       diff = diffFiles(t.snapshotBefore, after).filter(f => f.mtimeMs >= turnStart - 2000);
@@ -770,9 +840,15 @@ async function computeFiles(t, turnId) {
   t.snapshotBefore = null;
   t.hasTurnDiff = false; t.turnDiffFiles = [];
   if (!turnId) return;
-  t.filesByTurn[turnId] = diff;
-  if (!state.threadFiles[t.id]) state.threadFiles[t.id] = {};
-  state.threadFiles[t.id][turnId] = diff;
+  if(hasDiff){
+    for(const [name,mark] of changes){
+      const full=path.resolve(t.cwd,name);
+      if(!anchors.get(full)?.owner)anchors.set(full,mark);
+    }
+  }
+  if(!diff.length && t.filesByTurn[turnId]?.length)return;
+  diff=artifacts.bind(diff,turnId,artifacts.replies(t.items),anchors);
+  saveTurnFiles(t,turnId,diff);
   saveState();
   broadcast('files', { threadId: t.id, turnId, files: diff });
   log('turn files', t.id, turnId, diff.length);
@@ -809,12 +885,16 @@ function handleNotification(m, p) {
       const t = T.get(threadId); if (!t) break;
       const st = p.status && p.status.type;
       if (st) remoteStatus.set(threadId, st === 'active');
-      if (st === 'idle' && t.busy) { t.busy = false; clearLive(t); broadcast('livefiles', { threadId, files: [] }); broadcast('turn', { threadId, busy: false }); if (t.hasRollout) scheduleThreadRelease(t, 1800); }
+      if (st === 'idle' && t.busy) { t.busy = false; clearLive(t); broadcast('livefiles', { threadId, turnId:t.turnId, files: [] }); broadcast('turn', { threadId, turnId:t.turnId,busy: false }); if (t.hasRollout) scheduleThreadRelease(t, 1800); }
       break;
     }
     case 'turn/started': {
       const t = threadRuntime(threadId);
+      if(p.turn?.id && (t.notifiedTurn===p.turn.id || Object.hasOwn(t.filesByTurn,p.turn.id)))break;
+      t.notifiedTurn=p.turn?.id;
       if (t.releaseTimer) { clearTimeout(t.releaseTimer); t.releaseTimer = null; }
+      if(t.turnId && t.turnId!==p.turn?.id){clearLive(t);t.snapshotBefore=null;}
+      t.anchors=new Map();t.itemChanges=new Map();t.hasFileChanges=false;
       t.busy = true; t.turnId = (p.turn && p.turn.id) || t.turnId; t.startedAt = Date.now(); t.error = null; t.notice = null; t.hasRollout = true; t.attached = true; t.readOnly = false;
       t.hasTurnDiff = false; t.turnDiffFiles = [];
       broadcast('turn', { threadId, busy: true, turnId: t.turnId, startedAt: t.startedAt });
@@ -823,6 +903,17 @@ function handleNotification(m, p) {
     case 'turn/completed': {
       const t = threadRuntime(threadId);
       const turn = p.turn || {};
+      if(turn.id && t.turnId && turn.id!==t.turnId)break;
+      if(!t.busy && t.filesByTurn[turn.id])break;
+      if(!t.turnId && turn.id)t.turnId=turn.id;
+      for(const raw of turn.items||[]){
+        const it=upsertItem(t,raw,turn.id||t.turnId);
+        if(it)broadcast('item',{threadId,turnId:it.turnId,item:it});
+      }
+      if(turn.items?.some(i=>i.type==='fileChange' && i.status==='completed')){
+        t.hasFileChanges=true;
+        artifacts.changes(turn,t.itemChanges);
+      }
       t.busy = false; remoteStatus.delete(threadId);
       if (turn.status === 'failed' || turn.status === 'interrupted' || turn.error) {
         t.error = turn.error ? (turn.error.message || JSON.stringify(turn.error)) : (turn.status === 'interrupted' ? '已停止' : null);
@@ -838,35 +929,53 @@ function handleNotification(m, p) {
     case 'item/completed': {
       if (!threadId || !p.item) break;
       const t = threadRuntime(threadId);
-      const it = upsertItem(t, p.item, p.turnId);
-      if (it) broadcast('item', { threadId, item: it });
+      const it = upsertItem(t, p.item, p.turnId || (t.busy?t.turnId:null));
+      if (it) broadcast('item', { threadId, turnId:it.turnId, item: it });
+      if(t.busy && it?.turnId===t.turnId && it?.kind==='filechange' && m==='item/completed' && it.status==='completed'){
+        t.hasFileChanges=true;
+        const after=artifacts.replies(t.items).get(t.turnId)?.ids.length||0;
+        artifacts.changes({items:[p.item]},t.itemChanges,after);
+        if(!t.hasTurnDiff){
+          const files=[];
+          mergeChanges(t,t.itemChanges,files,t.anchors);
+          t.liveFiles=files;
+          publishLive(t);
+        }
+      }
+      if(it?.kind==='assistant' && it.turnId===t.turnId && t.liveFiles.length)publishLive(t);
       break;
     }
     case 'item/agentMessage/delta': {
       const t = threadRuntime(threadId);
-      const it = deltaItem(t, p.itemId, 'assistant', p.delta, p.turnId);
-      if (it) broadcast('delta', { threadId, itemId: p.itemId, kind: it.kind, turnId: p.turnId, field: 'text', delta: p.delta });
+      const turnId=p.turnId || (t.busy?t.turnId:null);
+      const fresh=!t.itemIndex.has(itemKey(turnId,p.itemId));
+      const it = deltaItem(t, p.itemId, 'assistant', p.delta, turnId);
+      if(fresh && it?.turnId===t.turnId && t.liveFiles.length)publishLive(t);
+      if (it) broadcast('delta', { threadId, itemId: p.itemId, kind: it.kind, turnId: it.turnId, field: 'text', delta: p.delta });
       break;
     }
     case 'item/reasoning/summaryTextDelta':
     case 'item/reasoning/textDelta': {
       const t = threadRuntime(threadId);
-      const it = deltaItem(t, p.itemId, 'reasoning', p.delta, p.turnId);
-      if (it) broadcast('delta', { threadId, itemId: p.itemId, kind: it.kind, turnId: p.turnId, field: 'text', delta: p.delta });
+      const it = deltaItem(t, p.itemId, 'reasoning', p.delta, p.turnId || (t.busy?t.turnId:null));
+      if (it) broadcast('delta', { threadId, itemId: p.itemId, kind: it.kind, turnId: it.turnId, field: 'text', delta: p.delta });
       break;
     }
     case 'item/commandExecution/outputDelta': {
       const t = threadRuntime(threadId);
-      let it = t.itemIndex.get(p.itemId);
-      if (!it) { it = { id: p.itemId, kind: 'command', command: '', output: '', status: 'inProgress', turnId: p.turnId || null }; t.items.push(it); t.itemIndex.set(p.itemId, it); broadcast('item', { threadId, item:it }); }
+      const turnId=p.turnId || (t.busy?t.turnId:null);
+      let it = t.itemIndex.get(itemKey(turnId,p.itemId));
+      if (!it) { it = { id: p.itemId, kind: 'command', command: '', output: '', status: 'inProgress', turnId }; t.items.push(it); t.itemIndex.set(itemKey(turnId,p.itemId), it); broadcast('item', { threadId,turnId, item:it }); }
       it.output = (it.output || '') + (p.delta || '');
-      broadcast('delta', { threadId, itemId: p.itemId, kind: 'command', turnId: p.turnId, field: 'output', delta: p.delta });
+      broadcast('delta', { threadId, itemId: p.itemId, kind: 'command', turnId, field: 'output', delta: p.delta });
       break;
     }
     case 'turn/diff/updated': {
       const t = threadRuntime(threadId);
+      if(!t.busy || !t.turnId || (p.turnId && p.turnId!==t.turnId))break;
       t.hasTurnDiff = true;
       const files = filesFromUnifiedDiff(p.diff || '', t.cwd);
+      artifacts.observe(t,files,p.assistantMessageId);
       t.turnDiffFiles = files;
       // 过程文件也只用本回合真实改动，避免同文件夹里其他会话的构建产物混进来
       t.liveMap = new Map();
@@ -875,7 +984,7 @@ function handleNotification(m, p) {
         t.liveMap.set(f.path, makeLiveFile(f.path, { rel: f.rel, size: st.size, mtimeMs: st.mtimeMs }, f.change, p.turnId || t.turnId));
       }
       t.liveFiles = Array.from(t.liveMap.values()).sort((x, y) => y.mtimeMs - x.mtimeMs).slice(0, 60);
-      broadcast('livefiles', { threadId, files: t.liveFiles });
+      publishLive(t);
       break;
     }
     case 'thread/tokenUsage/updated': {
@@ -1015,7 +1124,7 @@ function applyDesktopTail(t, turns, full, active) {
   let replace = at + tail.length < before.length;
   for (let i=0; i<tail.length && !replace; i++) {
     const next = tail[i], old = before[at+i];
-    if (!old) { changes.push(['item',{threadId:t.id,item:next}]); continue; }
+    if (!old) { changes.push(['item',{threadId:t.id,turnId:next.turnId,item:next}]); continue; }
     if (old.id !== next.id || old.kind !== next.kind || old.turnId !== next.turnId) { replace = true; break; }
     if (JSON.stringify(old) === JSON.stringify(next)) continue;
     const field = next.kind === 'command' ? 'output' : 'text';
@@ -1023,16 +1132,17 @@ function applyDesktopTail(t, turns, full, active) {
     if (typeof a === 'string' && typeof b === 'string' && b.length > a.length && b.startsWith(a) &&
         JSON.stringify({...next,[field]:a}) === JSON.stringify(old)) {
       changes.push(['delta',{threadId:t.id,turnId:next.turnId,itemId:next.id,kind:next.kind,field,delta:b.slice(a.length)}]);
-    } else changes.push(['item',{threadId:t.id,item:next}]);
+    } else changes.push(['item',{threadId:t.id,turnId:next.turnId,item:next}]);
   }
   const transition = !!t.externalBusy !== active || (active && t.turnId !== last?.id);
   t.lastTurnId = last?.id || '';
   remoteStatus.set(t.id, active);
-  if (!transition && !replace && !changes.length) return;
   if (replace || changes.length) {
     t.items = before.slice(0,at).concat(tail);
-    t.itemIndex = new Map(t.items.map(n => [n.id,n]));
+    t.itemIndex = new Map(t.items.map(n => [itemKey(n.turnId,n.id),n]));
   }
+  const filesChanged=syncDesktopFiles(t,turns,active);
+  if (!transition && !replace && !changes.length && !filesChanged) return;
   t.contentRevision = (t.contentRevision || 0) + 1;
   t.externalBusy = active;
   if (transition) {
@@ -1042,7 +1152,7 @@ function applyDesktopTail(t, turns, full, active) {
     else if (t.notice === desktopNotice) t.notice = null;
     broadcastThreads();
   }
-  if (replace || transition || changes.length > 48) {
+  if (replace || transition || filesChanged || changes.length > 48) {
     broadcast('init',{ready:appReady,state:pubState(),thread:pubThread(t),serverTime:Date.now(),liveSync:1});
   } else for (const [type,data] of changes) broadcast(type,data);
 }
@@ -1076,11 +1186,12 @@ async function loadThread(threadId, opts) {
       t.lastTurnId = last?.id || '';
       t.contentRevision = (t.contentRevision || 0) + 1;
       t.items = historyItems(turns,external);
-      t.itemIndex = new Map(t.items.map(n => [n.id,n]));
+      t.itemIndex = new Map(t.items.map(n => [itemKey(n.turnId,n.id),n]));
       const lastInProgress = last?.status === 'inProgress' ? last : null;
       t.itemsLoaded = true;
       t.filesByTurn = state.threadFiles[threadId] || {};
       t.externalBusy = !t.attached && external;
+      syncDesktopFiles(t,turns,t.externalBusy);
       remoteStatus.set(threadId, t.externalBusy);
       if (!t.externalBusy && t.notice?.startsWith('电脑端正在运行')) t.notice = null;
       if (lastInProgress && t.attached) { t.busy = true; t.turnId = lastInProgress.id; t.startedAt = Date.now() - 1000; t.snapshotBefore = null; }
@@ -1133,7 +1244,7 @@ async function sendMessage(text, requestId) {
   if (t.releaseTimer) { clearTimeout(t.releaseTimer); t.releaseTimer = null; }
   tasks.attach(requestId, t.id);
   t.busy = true; t.startedAt = Date.now(); t.error = null; t.notice = null; t.turnId = null; t.readOnly = false;
-  t.hasTurnDiff = false; t.turnDiffFiles = [];
+  t.hasTurnDiff = false; t.turnDiffFiles = []; t.anchors=new Map();t.itemChanges=new Map();t.hasFileChanges=false;
   broadcast('turn', { threadId: t.id, busy: true, startedAt: t.startedAt });
   try { t.snapshotBefore = await scanFiles(t.cwd, 350); } catch (e) { t.snapshotBefore = null; }
   startLiveWatch(t);
@@ -1145,7 +1256,7 @@ async function sendMessage(text, requestId) {
     return { ok: true, threadId: t.id, thread: pubThread(t) };
   } catch (e) {
     t.busy = false; t.error = String(e.message || e); t.snapshotBefore = null;
-    clearLive(t); broadcast('livefiles', { threadId: t.id, files: [] });
+    clearLive(t); broadcast('livefiles', { threadId: t.id, turnId:t.turnId,files: [] });
     broadcast('turn', { threadId: t.id, busy: false, error: t.error });
     if (createdNow && !t.hasRollout) { await releaseThread(t.id); T.delete(t.id); state.threads = state.threads.filter(x => x.id !== t.id); if (state.currentThreadId === t.id) state.currentThreadId = null; saveState(); broadcastThreads(); }
     throw Object.assign(new Error(t.error), { status: 500 });
@@ -1329,10 +1440,11 @@ function primaryLanIps() {
   const good = out.filter(x => !/vgate|virtual|vmware|vbox|hyper-v|wsl|loopback|tun|tap|meta|mihomo|clash|zero/i.test(x.name));
   return (good.length ? good : out);
 }
-function resolveTurnFile(threadId, turnId, idx) {
+function resolveTurnFile(threadId, turnId, idx, liveId) {
   const t = T.get(threadId);
   if (turnId === '__live') {
     const f = t && t.liveFiles && t.liveFiles[idx];
+    if (f && liveId!=null && artifacts.liveId(t.turnId,f)!==liveId)return null;
     return f ? f.path : null;
   }
   const list = (t && t.filesByTurn && t.filesByTurn[turnId]) || (((state.threadFiles || {})[threadId] || {})[turnId]);
@@ -1388,7 +1500,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && u.pathname === '/health') {
       const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
-      json(res, 200, { ok: true, ready: appReady, pid: process.pid, version: '1.9.0', liveSync:1, ...(local ? { pairPort: pairServer.address()?.port } : {}) }); return;
+      json(res, 200, { ok: true, ready: appReady, pid: process.pid, version: '1.10.0', liveSync:1, ...(local ? { pairPort: pairServer.address()?.port } : {}) }); return;
     }
     if (req.method === 'GET' && u.pathname === '/pair-info') {
       if (!tokenOk(req, u)) { json(res, 401, { ok: false, error: '需先在电脑本机配对' }); return; }
@@ -1606,7 +1718,7 @@ const server = http.createServer(async (req, res) => {
         const threadId = u.searchParams.get('threadId') || state.currentThreadId;
         const turnId = u.searchParams.get('turnId') || '';
         const idx = parseInt(u.searchParams.get('idx') || '-1', 10);
-        const full = resolveTurnFile(threadId, turnId, idx);
+        const full = resolveTurnFile(threadId, turnId, idx, u.searchParams.get('liveId'));
         if (!full) { json(res, 404, { ok: false, error: '文件不存在或已过期' }); return; }
         if (!sendLocalFile(res, full, false)) { json(res, 404, { ok: false, error: '文件已被移动或删除' }); return; }
         return;
@@ -1615,7 +1727,7 @@ const server = http.createServer(async (req, res) => {
         const threadId = u.searchParams.get('threadId') || state.currentThreadId;
         const turnId = u.searchParams.get('turnId') || '';
         const idx = parseInt(u.searchParams.get('idx') || '-1', 10);
-        const full = resolveTurnFile(threadId, turnId, idx);
+        const full = resolveTurnFile(threadId, turnId, idx, u.searchParams.get('liveId'));
         if (!full) { json(res, 404, { ok: false, error: '文件不存在或已过期' }); return; }
         if (!sendLocalFile(res, full, true)) { json(res, 404, { ok: false, error: '文件已被移动或删除' }); return; }
         return;
@@ -1624,7 +1736,8 @@ const server = http.createServer(async (req, res) => {
         const threadId = u.searchParams.get('threadId') || state.currentThreadId;
         const itemId = u.searchParams.get('itemId') || '';
         const t = T.get(threadId);
-        const it = t && t.itemIndex.get(itemId);
+        const turnId=u.searchParams.get('turnId');
+        const it = t && (turnId ? t.itemIndex.get(itemKey(turnId,itemId)) : t.items.findLast(x=>x.id===itemId));
         const full = it && (it.path || it.text);
         if (!full || it.kind !== 'image') { json(res, 404, { ok: false, error: '图片不存在' }); return; }
         if (!sendLocalFile(res, full, u.searchParams.get('dl') !== '1')) { json(res, 404, { ok: false, error: '图片文件已被移动或删除' }); return; }
