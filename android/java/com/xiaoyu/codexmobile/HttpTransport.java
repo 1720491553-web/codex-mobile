@@ -2,6 +2,7 @@ package com.xiaoyu.codexmobile;
 
 import android.net.Network;
 import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -59,11 +60,72 @@ abstract class HttpTransport implements RemoteTransport {
             return new RemoteResponse(status,conn.getContentType(),conn.getContentLengthLong(),in,close);
         } catch(IOException|RuntimeException e){close.run();throw e;}
     }
+    private static HttpURLConnection outer(Network network,String origin,String route,String access,int connect,int read,Requests live) throws IOException {
+        if(!PairingCode.httpsOrigin(origin) || !access.matches("[a-f0-9]{64}"))throw new IOException("中继配置无效，请重新配对");
+        URL url=new URL(origin+route);
+        HttpURLConnection conn=(HttpURLConnection)(network==null?url.openConnection(Proxy.NO_PROXY):network.openConnection(url,Proxy.NO_PROXY));
+        if(live!=null)live.add(conn);
+        conn.setInstanceFollowRedirects(false);conn.setUseCaches(false);conn.setConnectTimeout(connect);conn.setReadTimeout(read);
+        conn.setRequestProperty("Accept-Encoding","identity");conn.setRequestProperty("Cache-Control","no-store");
+        conn.setRequestProperty("User-Agent","CodexRemote/CRE1");
+        conn.setRequestProperty("Accept",RelayEnvelope.TYPE);conn.setRequestProperty("X-Codex-Relay",access);
+        return conn;
+    }
+    private static void checkOuter(HttpURLConnection c) throws IOException {
+        if(c.getResponseCode()!=200 || !RelayEnvelope.TYPE.equals(c.getContentType()))
+            throw new IOException("中继端到端连接失败，请更新服务器、电脑和手机并核对配对。未降级");
+    }
+    private static byte[] session(Network net,String origin,String access,int timeout,Requests live) throws IOException {
+        HttpURLConnection c=outer(net,origin,RelayEnvelope.ROUTE+"/session",access,timeout,timeout,live);
+        try {
+            checkOuter(c);
+            byte[] result=new byte[36];
+            try(DataInputStream in=new DataInputStream(c.getInputStream())){
+                in.readFully(result);if(in.read()!=-1)throw new IOException("中继协议不匹配");
+            }
+            return result;
+        } finally {if(live!=null)live.remove(c);c.disconnect();}
+    }
+    private static RemoteResponse encrypted(Network net,String origin,String access,String key,byte[] epoch,String path,byte[] body,
+                                            String proof,int timeout,int read,Requests live) throws IOException {
+        RelayEnvelope envelope=new RelayEnvelope(key,epoch);
+        HttpURLConnection c=outer(net,origin,RelayEnvelope.ROUTE,access,timeout,read,live);
+        Runnable close=()->{if(live!=null)live.remove(c);c.disconnect();};
+        try {
+            JSONObject headers=new JSONObject().put("accept",path.startsWith("/api/events")?"text/event-stream":"*/*");
+            if(!proof.isEmpty())headers.put("x-codex-device",proof);
+            if(body!=null)headers.put("content-type","application/json; charset=utf-8");
+            byte[] meta=PairingCode.utf8(new JSONObject().put("method",body==null?"GET":"POST").put("path",path)
+                .put("headers",headers).put("length",body==null?0:body.length).put("time",System.currentTimeMillis()).toString());
+            c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type",RelayEnvelope.TYPE);
+            c.setFixedLengthStreamingMode(RelayEnvelope.size(meta,body));
+            try(OutputStream out=c.getOutputStream()){envelope.seal(out,meta,body);}
+            checkOuter(c);
+            RelayEnvelope.Response stream=envelope.open(c.getInputStream());
+            JSONObject result=new JSONObject(new String(stream.metadata,java.nio.charset.StandardCharsets.UTF_8));
+            int status=result.getInt("status");long length=result.getLong("length");stream.expect(length);
+            if(status<200 || status>599 || (status>=300 && status<400))throw new IOException("电脑返回的状态无效");
+            return new RemoteResponse(status,result.getString("type"),length,stream,close);
+        } catch(IOException e){close.run();throw e;}
+        catch(Exception e){close.run();throw new IOException("中继端到端验证失败");}
+    }
+    private volatile byte[] epoch;
+    private RemoteResponse deviceCall(String path,byte[] body,int read,String proof) throws IOException {
+        if(!relay || profile.legacyRelay){
+            return call(network,origin,path,body,timeout,read,proof,relay?profile.access:"",profile.legacy==null?"":profile.legacy.token,live);
+        }
+        byte[] current=epoch;
+        if(current==null)epoch=current=session(network,origin,profile.access,timeout,live);
+        try {return encrypted(network,origin,profile.access,profile.hash,current,path,body,proof,timeout,read,live);}
+        catch(IOException e){epoch=null;throw e;} // A later call may renegotiate. Never resubmit a write here.
+    }
     static DeviceProfile pair(PairingCode code, Network network, boolean useRelay) throws Exception {
         String nonce=PairingCode.nonce();
         byte[] claim=PairingCode.utf8(code.proof(nonce,"").toString());
         String origin=useRelay?code.relay:code.lan;
-        try(RemoteResponse res=call(network,origin,"/api/connect/claim",claim,useRelay?10000:3500,12000,"",useRelay?code.access:"","",null)){
+        try(RemoteResponse res=useRelay && !code.legacyRelay ?
+            encrypted(network,origin,code.access,code.secret,session(network,origin,code.access,10000,null),"/api/connect/claim",claim,"",10000,12000,null) :
+            call(network,origin,"/api/connect/claim",claim,useRelay?10000:3500,12000,"",useRelay?code.access:"","",null)){
             if(res.status==410)throw new IOException("连接码已使用或过期，请在电脑重新生成");
             if(res.status!=200)throw new IOException("电脑未接受配对，请检查服务与连接码");
             return code.accept(nonce,res.json(4096).optString("receipt"));
@@ -76,7 +138,7 @@ abstract class HttpTransport implements RemoteTransport {
             return;
         }
         String nonce=PairingCode.nonce(), query="/api/connect/probe?id="+profile.id()+"&nonce="+nonce;
-        try(RemoteResponse res=call(network,origin,query,null,timeout,timeout,"",relay?profile.access:"","",live)) {
+        try(RemoteResponse res=deviceCall(query,null,timeout,"")) {
             if (res.status==401)throw new IOException("电脑未识别此设备，请重新配对");
             if(res.status!=200 || !PairingCode.equal(PairingCode.mac(profile.hash,"probe:"+nonce),res.json(4096).optString("proof"))) throw new IOException("电脑身份验证未通过");
         }
@@ -84,7 +146,7 @@ abstract class HttpTransport implements RemoteTransport {
     private RemoteResponse signed(String path,byte[] body,int readMs,String nonce) throws IOException {
         if (live.closed)throw new IOException("连接已切换");
         boolean old=profile.legacy!=null;
-        RemoteResponse r=call(network,origin,path,body,timeout,readMs,old?"":PairingCode.signature(profile.hash,path,body,nonce),relay?profile.access:"",old?profile.legacy.token:"",live);
+        RemoteResponse r=deviceCall(path,body,readMs,old?"":PairingCode.signature(profile.hash,path,body,nonce));
         if (live.closed){ r.close(); throw new IOException("连接已切换"); }
         return r;
     }
@@ -117,5 +179,5 @@ final class LanTransport extends HttpTransport {
 }
 final class RelayTransport extends HttpTransport {
     RelayTransport(DeviceProfile p,Network n){super(p,n,true);}
-    @Override public String label(){return "HTTPS 中继";}
+    @Override public String label(){return profile.legacyRelay?"旧中继 · 未端到端加密":"端到端加密中继";}
 }

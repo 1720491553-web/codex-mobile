@@ -1,15 +1,15 @@
-# 从干净源码构建 v1.9.0
+# 从干净源码构建 v1.10.0
 
-[项目首页](../README.md) · [普通安装教程](guide.md) · [依赖和许可](../THIRD_PARTY_NOTICES.md) · [发布说明](release-1.9.0.md)
+[项目首页](../README.md) · [普通安装教程](guide.md) · [依赖和许可](../THIRD_PARTY_NOTICES.md) · [发布说明](release-1.10.0.md)
 
-以下命令从完整源码的根目录执行，适用于 Windows x64。普通用户直接下载[发布包](https://github.com/1720491553-web/codex-mobile/releases/tag/v1.9.0)即可，无需安装这些构建工具。项目不附带编译工具链和签名密钥。
+以下命令从完整源码的根目录执行，适用于 Windows x64。普通用户直接下载[发布包](https://github.com/1720491553-web/codex-mobile/releases/tag/v1.10.0)即可，无需安装这些构建工具。项目不附带编译工具链和签名密钥。
 
 ## 电脑端
 
 准备 Git、Node.js 24.x（内置 SQLite）和 npm。用干净目录检出发布标签，勿在运行中的桥接目录执行依赖安装。
 
 ```powershell
-git clone --branch v1.9.0 https://github.com/1720491553-web/codex-mobile.git
+git clone --branch v1.10.0 https://github.com/1720491553-web/codex-mobile.git
 Set-Location codex-mobile
 npm ci --ignore-scripts --no-audit --no-fund
 node scripts/bundle-relay.js
@@ -31,7 +31,7 @@ node scripts/bundle-relay.js
 | `CODEX_MOBILE_CWD` | 首次使用的工作区，默认在用户目录的 CodexWorkspace |
 | `CODEX_MOBILE_HOST`、`CODEX_MOBILE_PORT` | 业务接口默认监听 `0.0.0.0` 的 8787 端口。只在可信专用网络允许访问。WebRTC 与中继转入的请求还需要回环访问 |
 | `CODEX_MOBILE_PAIR_PORT` | 管理页默认只在 `127.0.0.1` 的 8788 端口提供服务 |
-| `CODEX_MOBILE_STUN` | 值设为 `off` 时关闭电脑端公共 STUN 地址查询 |
+| `CODEX_MOBILE_STUN` | 默认关闭。按需指定最多三个以逗号分隔的 stun:主机:端口，设为 off 可关闭 |
 
 桥接要求任务使用 `workspace-write`，任务不能自动获取沙箱外的额外权限。桥接本身还会读写电脑会话索引、工作区和默认配置。不要公开服务端口、导出运行目录或让多个实例共享一个数据目录。
 
@@ -67,6 +67,7 @@ $env:CODEX_BASH = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) '
 node --test tests/*.test.js
 node tests/android/run-pairing.js
 node tests/android/run-files.js
+node tests/android/run-relay.js
 python tests/android/build-preview.py
 ```
 
@@ -74,16 +75,16 @@ Node 测试使用临时目录和虚构数据。安装器测试使用 Bash 与隔
 
 ## 维护者发布
 
-1. 检查清单、版本号、MITNC-1.0、历史 MIT 和第三方声明。签名后确认包名 `com.xiaoyu.codexmobile`、版本 1.9.0 / 12、最低 API 26、目标 API 34，与上版证书一致。原发布证书 SHA256 为 `6840d6d5fbf868292d812c756d5852276aa32b6b25dba4fbb0145ab4702700a1`。
+1. 检查清单、版本号、MITNC-1.0、历史 MIT 和第三方声明。签名后确认包名 `com.xiaoyu.codexmobile`、版本 1.10.0 / 13、最低 API 26、目标 API 34，与上版证书一致。原发布证书 SHA256 为 `6840d6d5fbf868292d812c756d5852276aa32b6b25dba4fbb0145ab4702700a1`。
 2. 在空目录中按[脚本说明](../scripts/README.md)生成分发包，执行包内自检。不要把 `state.json`、实机数据、签名材料、构建缓存或完整依赖目录提交到 Git。上传到 Releases 的 APK 必须通过覆盖安装与签名检查。
-3. 选择已检查的提交创建对应标签。上传审核过的发布目录文件、校验清单与[中文版说明](release-1.9.0.md)。重新下载附件并比较 SHA256，同时验证标签源码能构建。不要用新附件覆盖历史版本。
+3. 选择已检查的提交创建对应标签。上传审核过的发布目录文件、校验清单与[中文版说明](release-1.10.0.md)。重新下载附件并比较 SHA256，同时验证标签源码能构建。不要用新附件覆盖历史版本。
 
 在已下载的目录中执行以下命令。为兼容 Windows SDK 的路径处理，先切换到 APK 所在目录，传入英文文件名。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\CodexRemote-v1.9.0.apk
-& "$env:ANDROID_BUILD_TOOLS\apksigner.bat" verify --verbose --print-certs CodexRemote-v1.9.0.apk
-& "$env:ANDROID_BUILD_TOOLS\zipalign.exe" -c 4 CodexRemote-v1.9.0.apk
+Get-FileHash -Algorithm SHA256 .\CodexRemote-v1.10.0.apk
+& "$env:ANDROID_BUILD_TOOLS\apksigner.bat" verify --verbose --print-certs CodexRemote-v1.10.0.apk
+& "$env:ANDROID_BUILD_TOOLS\zipalign.exe" -c 4 CodexRemote-v1.10.0.apk
 ```
 
-对照[发布校验清单](https://github.com/1720491553-web/codex-mobile/releases/download/v1.9.0/SHA256SUMS.txt)。自行编译的 ZIP 时间戳和签名可能会改变哈希，核对源码构建时应逐项比对未签名负载。
+对照[发布校验清单](https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/SHA256SUMS.txt)。自行编译的 ZIP 时间戳和签名可能会改变哈希，核对源码构建时应逐项比对未签名负载。

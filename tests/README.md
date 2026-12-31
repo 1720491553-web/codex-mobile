@@ -1,6 +1,6 @@
-# 如何隔离验证 v1.9.0
+# 如何隔离验证 v1.10.0
 
-[构建环境](../docs/build.md) · [测试结果](../docs/release-1.9.0.md) · [打包说明](../scripts/README.md)
+[构建环境](../docs/build.md) · [测试结果](../docs/release-1.10.0.md) · [打包说明](../scripts/README.md)
 
 测试使用临时目录、虚构会话和独立端口。不要连接已配对的生产客户端、真实工作区或生产桥接。请先在干净的检出目录安装依赖，并按构建指南设置 JDK、Android SDK、ZXing 和 WebRTC 环境变量。
 
@@ -11,10 +11,11 @@ $env:CODEX_BASH = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) '
 node --test tests/*.test.js
 node tests/android/run-pairing.js
 node tests/android/run-files.js
+node tests/android/run-relay.js
 node scripts/check-license.cjs
 ```
 
-Node 测试覆盖安装器、配对页面、局域网、WebRTC、中继、事件补收、电脑只读跟踪、归档、模型、文件与启动器。缺少 Bash 会跳过一项安装器测试，请核对汇总。Java 断言覆盖配对与二维码、游标去重、待确认任务和文件内容。
+Node 测试覆盖安装器、配对页面、局域网、WebRTC、中继、事件补收、电脑只读跟踪、归档、模型、文件与启动器。缺少 Bash 会跳过一项安装器测试，请核对汇总。Java 断言覆盖配对与二维码、游标去重、待确认任务、文件内容和卡片位置。run-relay.js 直接运行 Android 端 JCA 代码，与电脑验证多帧互通、乱序、重放、截断、混入别的请求和伪造标签。Node 集成测试只使用隔离端口，覆盖领取、加密上传下载、撤销、重连和显式兼容。
 
 ## 离线预览
 

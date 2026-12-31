@@ -79,19 +79,24 @@
         if (old && $('ip').value !== old && current) { await make(true); note('电脑地址已变化，核对网卡后重新生成。', true); }
       }
       const relay = info.relayStatus || {state:'off'};
-      $('relayCode').disabled = relay.state !== 'online' || !info.remote;
-      $('relayStatus').className = relay.state === 'online' ? 'ready' : '';
-      if ($('relay').checked && !info.remote) {
+      const encrypted = relay.e2e === 1 && !relay.legacy;
+      const usable = relay.state === 'online' && !!info.remote && (encrypted || relay.legacy === true);
+      $('relayCode').disabled = !usable;
+      $('relayStatus').className = relay.legacy || (relay.state === 'online' && !usable) ? 'warning' : usable ? 'ready' : '';
+      const security = relay.legacy ? '旧中继 · 未端到端加密，服务器可读取内容' : encrypted ? '端到端加密 v1' : '未确认加密版本，请更新电脑和服务器';
+      if ($('relay').checked && !usable) {
         $('relay').checked=false;await make(true);note('中继已断开。待恢复后请重新生成含中继的连接码。',true);
       }
-      const states = {off:'未启用中继',online:'中继已连接',connecting:'正在连接中继',retry:'中继连接失败，正在重试。请检查域名、证书和配置文件',invalid:'保存的配置无法读取，请重新导入'};
-      $('relayStatus').textContent = (states[relay.state] || '请检查中继连接') + (relay.url ? ' · ' + relay.url : '');
+      const states = {off:'未启用中继',online:'中继已连接',connecting:'正在连接中继',retry:'中继连接失败，正在重试。请核对服务器版本、域名、证书和配置',invalid:'保存的配置无法读取，请重新导入'};
+      $('relayStatus').textContent = (states[relay.state] || '请检查中继连接') + (relay.url ? ' · ' + security + ' · ' + relay.url : '');
       $('disconnectRelay').disabled = relay.state === 'off';
       if (relay.state !== 'off') $('rememberRelay').checked = relay.remember === true;
-      $('rememberRelay').disabled = relay.state !== 'off';
-      $('relay').disabled = !info.remote;
-      if (!info.remote) $('relay').checked = false;
-      $('relayTip').textContent = info.remote ? '中继为 ' + info.remote + '。手机还须单独开启。会话、命令和文件可能被服务商读取或记录。' : '尚未配置 HTTPS 中继。默认只用直连。';
+      $('legacyRelay').disabled = relay.state !== 'off';
+      if (relay.state !== 'off') $('legacyRelay').checked = !!relay.legacy;
+      $('rememberRelay').disabled = relay.state !== 'off' || $('legacyRelay').checked;
+      $('relay').disabled = !usable;
+      if (!usable) $('relay').checked = false;
+      $('relayTip').textContent = info.remote ? '中继为 ' + info.remote + '。' + security + '。手机还须单独开启。' : '尚未配置 HTTPS 中继。默认只用直连。';
       $('stun').disabled = info.stun === false;
       if (info.stun === false) $('stun').checked = false;
       renderDevices(info.devices);
@@ -154,6 +159,10 @@
     note('已生成含中继的连接码，请用自己的手机扫码。');
     $('qrbox').scrollIntoView?.({behavior:'smooth',block:'center'});
   };
+  $('legacyRelay').onchange = () => {
+    $('rememberRelay').disabled = $('legacyRelay').checked;
+    if ($('legacyRelay').checked) $('rememberRelay').checked=false;
+  };
   $('connectRelay').onclick = () => $('relayFile').click();
   $('relayFile').onchange = async () => {
     const file = $('relayFile').files[0]; $('relayFile').value = '';
@@ -163,9 +172,11 @@
       const {version,url,secret} = JSON.parse(await file.text());
       const address = new URL(url);
       if (address.protocol!=='https:' || address.origin!==url || version!==1 || !/^[a-f0-9]{64}$/.test(secret)) throw new Error();
-      if (!confirm('请核对自建服务器地址 ' + address.origin + '。中继可读取经过它的内容。确认连接？')) return;
+      const legacy = $('legacyRelay').checked;
+      const mode = legacy ? '旧协议未端到端加密，服务器可读取会话、代码、命令与文件。仅本次启用。' : '启用端到端加密 v1。不支持时将停止连接，不会降级。';
+      if (!confirm('请核对自建服务器地址 ' + address.origin + '。' + mode + '确认连接？')) return;
       if ($('relay').checked) { $('relay').checked=false; await make(true); }
-      await call('/connect/relay/start',{config:{version,url:address.origin,secret},remember:$('rememberRelay').checked});
+      await call('/connect/relay/start',{config:{version,url:address.origin,secret},legacy,remember:!legacy && $('rememberRelay').checked});
       $('relayStatus').textContent='正在连接中继…'; await refresh();
     } catch { $('relayStatus').textContent='导入失败，请选择部署脚本生成的 relay-config.json 并确认电脑端组件完整。'; }
   };
@@ -173,7 +184,7 @@
     try {
       await call('/connect/relay/stop',{});
       if ($('relay').checked) { $('relay').checked=false; await make(true); }
-      $('rememberRelay').checked=false; await refresh();
+      $('rememberRelay').checked=false; $('legacyRelay').checked=false; await refresh();
     } catch (e) { $('relayStatus').textContent=e.message; }
   };
   $('photo').onclick = () => $('file').click();

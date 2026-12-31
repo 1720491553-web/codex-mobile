@@ -78,6 +78,8 @@ test('Bash preflight and management state machine with disposable Docker and fil
   assert.equal(fs.readFileSync(copy,'utf8'),initial);execute(true,'finish',id);assert.ok(!fs.existsSync(copy));
   execute(true,'stop');execute(false,'update');execute(true,'start');
   fs.writeFileSync(path.join(cwd,'fail-next-https'),'1');execute(false,'update');execute(true,'status');
+  fs.writeFileSync(path.join(cwd,'old-protocol'),'1');execute(false,'update');execute(true,'status');
+  fs.unlinkSync(path.join(cwd,'old-protocol'));
   fs.writeFileSync(path.join(cwd,'no-download'),'1');
   stdin='no\n';execute(false,'update');execute(true,'status');
   stdin='yes\n';execute(true,'update');execute(true,'status');

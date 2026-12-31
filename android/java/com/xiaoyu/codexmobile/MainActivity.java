@@ -176,7 +176,7 @@ public class MainActivity extends Activity {
     private String editTarget = "", draftOwner = "", pickerTarget = "";
     private int selectionVersion, pageVersion, loadVersion;
     private final Map<String, Draft> drafts = new HashMap<>();
-    private final Set<String> dirtyItems = new HashSet<>();
+    private final Map<String,JSONObject> dirtyItems = new HashMap<>();
     private boolean framePending;
     private final List<String> shortcuts = new ArrayList<>();
     private final ExecutorService images = Executors.newFixedThreadPool(2);
@@ -947,7 +947,8 @@ public class MainActivity extends Activity {
                 case "turn":
                     if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
                         curThread.put("busy", d.optBoolean("busy", false));
-                        if(d.has("turnId"))curThread.put("turnId",d.optString("turnId"));
+                        if(d.has("turnId") || d.optBoolean("busy"))curThread.put("turnId",value(d,"turnId",""));
+                        if(!d.optBoolean("busy"))curThread.put("liveFiles",new JSONArray());
                         if(d.has("startedAt"))curThread.put("startedAt",d.optLong("startedAt"));
                         if (d.has("error")) { if (d.isNull("error")) curThread.remove("error"); else curThread.put("error", d.optString("error")); }
                         if (d.optBoolean("busy", false)) { following = true; curThread.put("liveFiles", new JSONArray()); }
@@ -961,7 +962,7 @@ public class MainActivity extends Activity {
                         JSONObject it = d.optJSONObject("item");
                         if (it != null) {
                             upsertItem(curThread, it);
-                            if ("assistant".equals(it.optString("kind")) && assistantViews.containsKey(it.optString("id"))) queueDelta(it);
+                            if ("assistant".equals(it.optString("kind")) && assistantViews.containsKey(itemKey(it))) queueDelta(it);
                             else scheduleRender();
                         }
                         updateBusy();
@@ -971,7 +972,7 @@ public class MainActivity extends Activity {
                     if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
                         String id = value(d,"itemId","");
                         if (id.isEmpty()) return false;
-                        JSONObject it = findItem(curThread, id);
+                        JSONObject it = findItem(curThread, id, value(d,"turnId",""));
                         if (it == null) {
                             String kind = value(d,"kind","assistant");
                             if (!"assistant".equals(kind) && !"command".equals(kind) && !"reasoning".equals(kind)) return false;
@@ -986,6 +987,8 @@ public class MainActivity extends Activity {
                     break;
                 case "livefiles":
                     if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
+                        String current=value(curThread,"turnId","");
+                        if(current.isEmpty() || !current.equals(value(d,"turnId",current)) || !watchingTask())break;
                         curThread.put("liveFiles", d.optJSONArray("files") != null ? d.optJSONArray("files") : new JSONArray());
                         scheduleRender();
                     }
@@ -994,8 +997,10 @@ public class MainActivity extends Activity {
                     if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
                         JSONObject fbt = curThread.optJSONObject("filesByTurn");
                         if (fbt == null) { fbt = new JSONObject(); curThread.put("filesByTurn", fbt); }
-                        fbt.put(d.optString("turnId"), d.optJSONArray("files") != null ? d.optJSONArray("files") : new JSONArray());
-                        curThread.put("liveFiles", new JSONArray());
+                        String completed=value(d,"turnId","");
+                        if(completed.isEmpty())break;
+                        fbt.put(completed, d.optJSONArray("files") != null ? d.optJSONArray("files") : new JSONArray());
+                        if(completed.equals(value(curThread,"turnId","")))curThread.put("liveFiles", new JSONArray());
                         renderMessages();
                     }
                     break;
@@ -1008,12 +1013,16 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { return false; }
     }
 
-    private JSONObject findItem(JSONObject thread, String id) {
+    private static String itemKey(JSONObject it){
+        String turn=value(it,"turnId","");
+        return turn.length()+":"+turn+it.optString("id");
+    }
+    private JSONObject findItem(JSONObject thread, String id,String turn) {
         JSONArray items = thread.optJSONArray("items");
         if (items == null) return null;
         for (int i = items.length() - 1; i >= 0; i--) {
             JSONObject it = items.optJSONObject(i);
-            if (it != null && id.equals(it.optString("id"))) return it;
+            if (it != null && id.equals(it.optString("id")) && (turn.isEmpty() || turn.equals(value(it,"turnId","")))) return it;
         }
         return null;
     }
@@ -1023,7 +1032,7 @@ public class MainActivity extends Activity {
         if (items == null) { items = new JSONArray(); try { thread.put("items", items); } catch (Exception ignored) {} }
         for (int i = items.length() - 1; i >= 0; i--) {
             JSONObject old = items.optJSONObject(i);
-            if (old != null && old.optString("id").equals(item.optString("id"))) {
+            if (old != null && old.optString("id").equals(item.optString("id")) && (value(item,"turnId","").isEmpty() || itemKey(item).equals(itemKey(old)))) {
                 // 保留已有文本，按合并方式更新状态
                 try {
                     Iterator<String> keys = item.keys();
@@ -2126,12 +2135,8 @@ public class MainActivity extends Activity {
         tvEmptyTitle = null; tvEmptySub = null;
         msgBox.removeAllViews();
         JSONArray items = curThread != null ? curThread.optJSONArray("items") : null;
-        boolean hasFiles = false;
-        if (curThread != null && curThread.optJSONObject("filesByTurn") != null) {
-            JSONObject fbt = curThread.optJSONObject("filesByTurn");
-            Iterator<String> keys = fbt.keys();
-            while (keys.hasNext()) { JSONArray arr = fbt.optJSONArray(keys.next()); if (arr != null && arr.length() > 0) hasFiles = true; }
-        }
+        ArtifactIndex artifacts=indexArtifacts(items);
+        boolean hasFiles=!artifacts.empty();
         boolean empty = curThread == null || ((items == null || items.length() == 0) && !isBusy() && !hasFiles);
         home = empty && currentThreadId.isEmpty() && !isArchived();
         updateHome();
@@ -2144,6 +2149,7 @@ public class MainActivity extends Activity {
             return;
         }
         msgBox.setGravity(Gravity.TOP);
+        renderArtifacts(artifacts,ArtifactIndex.UNASSIGNED);
         if (items != null) {
             // Keep layout work bounded while tokens arrive. Earlier messages remain available on demand.
             int first=Math.max(0,items.length()-visibleItems);
@@ -2160,10 +2166,9 @@ public class MainActivity extends Activity {
             for (int i = first; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
                 if (it != null) addItemView(it, i == items.length() - 1);
+                renderArtifacts(artifacts,i);
             }
         }
-        renderLiveFiles();
-        renderFinalFiles();
         if (curThread != null) {
             if (!value(curThread, "error", "").isEmpty()) {
                 TextView e = textView("⚠ " + curThread.optString("error"), 12, cRed, false);
@@ -2261,7 +2266,7 @@ public class MainActivity extends Activity {
             body.setText(ssb);
             body.setTextIsSelectable(true);
             row.addView(body, llp(MATCH, WRAP));
-            assistantViews.put(id, body);
+            assistantViews.put(itemKey(it), body);
             if (!watchingTask() || !isLast) {
                 LinearLayout buttons = stack(false);
                 buttons.addView(action("copy", "复制回答", v -> copyText(value(it, "text", ""))));
@@ -2285,7 +2290,7 @@ public class MainActivity extends Activity {
             ImageView iv = new ImageView(this);
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
             iv.setBackground(roundBg(cCard, 14, 0));
-            final String url = resourcePath("/api/media?threadId=" + enc(curThread != null ? curThread.optString("id") : "") + "&itemId=" + enc(id));
+            final String url = resourcePath("/api/media?threadId=" + enc(curThread != null ? curThread.optString("id") : "") + "&turnId=" + enc(value(it,"turnId","")) + "&itemId=" + enc(id));
             loadImage(url, iv, 720);
             String label = it.optString("name", it.optString("path", ""));
             iv.setOnClickListener(v -> showImageDialog(url, label.isEmpty() ? "图片" : baseName(label)));
@@ -2318,7 +2323,7 @@ public class MainActivity extends Activity {
             content.setOnClickListener(v -> toggleTrace(key, content));
             head.setOnClickListener(v -> toggleTrace(key, content));
             wrap.addView(content, llpMargin(MATCH, WRAP, 0, 3, 0, 0));
-            traceViews.put(id, content);
+            traceViews.put(itemKey(it), content);
             msgBox.addView(wrap, llp(MATCH, WRAP));
             return;
         }
@@ -2441,14 +2446,14 @@ public class MainActivity extends Activity {
     }
 
     private void queueDelta(JSONObject item) {
-        dirtyItems.add(item.optString("id"));
+        dirtyItems.put(itemKey(item),item);
         if (framePending) return;
         framePending = true;
         msgBox.postOnAnimation(() -> {
             framePending = false;
             if (!destroyed && curThread != null && !renderPending) {
-                for (String id : dirtyItems) {
-                    JSONObject latest = findItem(curThread, id);
+                for (JSONObject itemRef : dirtyItems.values()) {
+                    JSONObject latest = findItem(curThread,itemRef.optString("id"),value(itemRef,"turnId",""));
                     if (latest != null) fastUpdate(latest);
                 }
                 if (watchingTask()) tickActivity();
@@ -2461,7 +2466,7 @@ public class MainActivity extends Activity {
         String id = it.optString("id");
         String kind = it.optString("kind");
         if ("assistant".equals(kind)) {
-            TextView v = assistantViews.get(id);
+            TextView v = assistantViews.get(itemKey(it));
             if (v != null) {
                 SpannableStringBuilder ssb = markdown(it.optString("text"));
                 if (watchingTask()) ssb.append("▍");
@@ -2471,7 +2476,7 @@ public class MainActivity extends Activity {
             return;
         }
         if ("reasoning".equals(kind) || "command".equals(kind) || "tool".equals(kind)) {
-            TextView v = traceViews.get(id);
+            TextView v = traceViews.get(itemKey(it));
             if (v != null) {
                 v.setText(traceContent(it));
                 if (following) toBottom();
@@ -2540,9 +2545,46 @@ public class MainActivity extends Activity {
     }
 
     // ==================== 文件卡片与图片 ====================
-    private void renderLiveFiles() {
-        if (curThread == null) return;
-        JSONArray live = curThread.optJSONArray("liveFiles");
+    private ArtifactIndex indexArtifacts(JSONArray items){
+        ArtifactIndex index=new ArtifactIndex();
+        if(curThread==null)return index;
+        JSONObject byTurn=curThread.optJSONObject("filesByTurn");
+        JSONArray live=curThread.optJSONArray("liveFiles");
+        if((byTurn==null || byTurn.length()==0) && (live==null || live.length()==0))return index;
+        if(items!=null)for(int i=0;i<items.length();i++){
+            JSONObject item=items.optJSONObject(i);if(item==null)continue;
+            index.item(i,value(item,"turnId",""),value(item,"id",""),"assistant".equals(item.optString("kind")),"final_answer".equals(item.optString("phase")));
+        }
+        if(byTurn!=null){
+            Iterator<String> keys=byTurn.keys();
+            while(keys.hasNext()){
+                String turn=keys.next();JSONArray files=byTurn.optJSONArray(turn);
+                if(files==null)continue;
+                for(int i=0;i<files.length();i++){
+                    JSONObject f=files.optJSONObject(i);
+                    if(f!=null)index.file(turn,value(f,"assistantMessageId",""),i,false);
+                }
+            }
+        }
+        String active=value(curThread,"turnId","");
+        if(watchingTask() && live!=null && !active.isEmpty())for(int i=0;i<live.length();i++){
+            JSONObject f=live.optJSONObject(i);if(f==null)continue;
+            String turn=value(f,"turnId",active);
+            if(active.equals(turn) || "live".equals(turn))index.file(active,value(f,"assistantMessageId",""),i,true);
+        }
+        return index;
+    }
+    private void renderArtifacts(ArtifactIndex index,int position){
+        for(ArtifactIndex.Group group:index.at(position)){
+            JSONArray source=group.live?curThread.optJSONArray("liveFiles"):curThread.optJSONObject("filesByTurn").optJSONArray(group.turn);
+            if(group.live){
+                JSONArray live=new JSONArray();
+                for(int i:group.indices)live.put(source.optJSONObject(i));
+                renderLiveFiles(live);
+            } else renderFinalFiles(group,source,position==ArtifactIndex.UNASSIGNED);
+        }
+    }
+    private void renderLiveFiles(JSONArray live) {
         if (live == null || live.length() == 0) return;
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -2594,76 +2636,67 @@ public class MainActivity extends Activity {
         return l.endsWith(".png") || l.endsWith(".jpg") || l.endsWith(".jpeg") || l.endsWith(".gif") || l.endsWith(".webp") || l.endsWith(".bmp") || l.endsWith(".svg") || l.endsWith(".ico") || l.endsWith(".avif");
     }
 
-    private void renderFinalFiles() {
-        if (curThread == null) return;
-        JSONObject fbt = curThread.optJSONObject("filesByTurn");
-        if (fbt == null) return;
-        String tid = curThread.optString("id");
-        Iterator<String> keys = fbt.keys();
-        while (keys.hasNext()) {
-            String turnId = keys.next();
-            JSONArray list = fbt.optJSONArray(turnId);
-            if (list == null || list.length() == 0) continue;
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setBackground(roundBg(cCard, 18, cLine));
-            card.setPadding(dp(12), dp(10), dp(12), dp(10));
-            LinearLayout head = new LinearLayout(this);
-            head.setOrientation(LinearLayout.HORIZONTAL);
-            head.setGravity(Gravity.CENTER_VERTICAL);
-            Glyph ic = new Glyph(this, "download", cGreen, 21);
-            ic.setBackground(roundBg(dark ? 0x2210A37F : 0x1A10A37F, 10, 0));
-            head.addView(ic, llp(dp(32), dp(32)));
-            LinearLayout hc = new LinearLayout(this);
-            hc.setOrientation(LinearLayout.VERTICAL);
-            hc.setPadding(dp(9), 0, 0, 0);
-            hc.addView(textView("最终产物 · " + list.length() + " 个文件", 13.5f, cTx, true));
-            hc.addView(textView("确认需要时再手动点下载", 10.5f, cTx3, false));
-            head.addView(hc, new LinearLayout.LayoutParams(0, WRAP, 1f));
-            card.addView(head, llp(MATCH, WRAP));
-            for (int i = 0; i < list.length(); i++) {
-                JSONObject f = list.optJSONObject(i);
-                if (f == null) continue;
-                String name = f.optString("name", f.optString("rel", "文件"));
-                String dir = f.optString("dir", "");
-                long size = f.optLong("size", 0);
-                final int idx = i; final String fname = name; final String fturn = turnId;
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(0, dp(8), 0, 0);
-                if (isImageName(name)) {
-                    ImageView thumb = new ImageView(this);
-                    thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    thumb.setBackground(roundBg(cCard2, 10, cLine));
-                    final String purl = resourcePath("/api/preview?threadId=" + enc(tid) + "&turnId=" + enc(fturn) + "&idx=" + idx);
-                    loadImage(purl, thumb, 300);
-                    thumb.setOnClickListener(v -> showImageDialog(purl, fname));
-                    row.addView(thumb, llp(dp(44), dp(44)));
-                } else {
-                    TextView ext = textView(extOf(name), 9, cTx2, true);
-                    ext.setGravity(Gravity.CENTER);
-                    ext.setBackground(roundBg(dark ? 0xFF363636 : 0xFFE8E8E8, 10, 0));
-                    row.addView(ext, llp(dp(44), dp(44)));
-                }
-                LinearLayout col = new LinearLayout(this);
-                col.setOrientation(LinearLayout.VERTICAL);
-                col.setPadding(dp(10), 0, dp(6), 0);
-                TextView nm = textView(name, 13, cTx, false);
-                nm.setSingleLine(true); nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                String sub = (dir.isEmpty() ? "" : dir + " · ") + fmtSize(size) + " · " + ("new".equals(f.optString("change")) ? "新增" : "修改");
-                TextView sb = textView(sub, 10.5f, cTx3, false);
-                sb.setSingleLine(true); sb.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                col.addView(nm); col.addView(sb);
-                row.addView(col, new LinearLayout.LayoutParams(0, WRAP, 1f));
-                String preview = resourcePath("/api/preview?threadId=" + enc(tid) + "&turnId=" + enc(fturn) + "&idx=" + idx);
-                Runnable download = () -> downloadFinal(tid, fturn, idx, fname);
-                row.setOnClickListener(v -> previewFile(preview, fname, isImageName(fname), isTextFile(fname), download));
-                row.addView(action("download", "下载" + name, v -> download.run()));
-                card.addView(row, llp(MATCH, WRAP));
+    private void renderFinalFiles(ArtifactIndex.Group group,JSONArray list,boolean unassigned) {
+        String tid=curThread.optString("id"), turnId=group.turn;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundBg(cCard, 18, cLine));
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        Glyph ic = new Glyph(this, "download", cGreen, 21);
+        ic.setBackground(roundBg(dark ? 0x2210A37F : 0x1A10A37F, 10, 0));
+        head.addView(ic, llp(dp(32), dp(32)));
+        LinearLayout hc = new LinearLayout(this);
+        hc.setOrientation(LinearLayout.VERTICAL);
+        hc.setPadding(dp(9), 0, 0, 0);
+        hc.addView(textView((unassigned?"未关联的历史文件 · ":"本条回复的产物 · ") + group.indices.size() + " 个文件", 13.5f, cTx, true));
+        hc.addView(textView(unassigned?"缺少对应回复，保留原文件入口":"点文件预览，点右侧按钮下载", 11, cTx3, false));
+        head.addView(hc, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        card.addView(head, llp(MATCH, WRAP));
+        for (int i : group.indices) {
+            JSONObject f = list.optJSONObject(i);
+            if (f == null) continue;
+            String name = f.optString("name", f.optString("rel", "文件"));
+            String dir = f.optString("dir", "");
+            long size = f.optLong("size", 0);
+            final int idx = i; final String fname = name; final String fturn = turnId;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(8), 0, 0);
+            if (isImageName(name)) {
+                ImageView thumb = new ImageView(this);
+                thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                thumb.setBackground(roundBg(cCard2, 10, cLine));
+                final String purl = resourcePath("/api/preview?threadId=" + enc(tid) + "&turnId=" + enc(fturn) + "&idx=" + idx);
+                loadImage(purl, thumb, 300);
+                thumb.setOnClickListener(v -> showImageDialog(purl, fname));
+                row.addView(thumb, llp(dp(44), dp(44)));
+            } else {
+                TextView ext = textView(extOf(name), 9, cTx2, true);
+                ext.setGravity(Gravity.CENTER);
+                ext.setBackground(roundBg(dark ? 0xFF363636 : 0xFFE8E8E8, 10, 0));
+                row.addView(ext, llp(dp(44), dp(44)));
             }
-            msgBox.addView(card, llpMargin(MATCH, WRAP, 0, 5, 0, 10));
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(dp(10), 0, dp(6), 0);
+            TextView nm = textView(name, 13, cTx, false);
+            nm.setSingleLine(true); nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            String sub = (dir.isEmpty() ? "" : dir + " · ") + fmtSize(size) + " · " + ("new".equals(f.optString("change")) ? "新增" : "修改");
+            TextView sb = textView(sub, 10.5f, cTx3, false);
+            sb.setSingleLine(true); sb.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            col.addView(nm); col.addView(sb);
+            row.addView(col, new LinearLayout.LayoutParams(0, WRAP, 1f));
+            String preview = resourcePath("/api/preview?threadId=" + enc(tid) + "&turnId=" + enc(fturn) + "&idx=" + idx);
+            Runnable download = () -> downloadFinal(tid, fturn, idx, fname);
+            row.setOnClickListener(v -> previewFile(preview, fname, isImageName(fname), isTextFile(fname), download));
+            row.addView(action("download", "下载" + name, v -> download.run()));
+            card.addView(row, llp(MATCH, WRAP));
         }
+        msgBox.addView(card, llpMargin(MATCH, WRAP, 0, 0, 0, 16));
     }
 
     private String downloadUrl(String tid, String turnId, int idx) {
@@ -3108,6 +3141,7 @@ public class MainActivity extends Activity {
         return Math.max(0,java.util.Arrays.asList(ConnectionManager.MODES).indexOf(prefs.getString("mode","auto")));
     }
     private String relayOrigin(){return connection!=null && connection.device.legacy==null ? connection.device.relay : "";}
+    private boolean legacyRelay(){return connection!=null && connection.device.legacyRelay;}
     private boolean allowedRelay(){return !relayOrigin().isEmpty() && prefs.getBoolean("relayAllowed",false);}
     private void updateRoute(int mode,boolean allow){
         prefs.edit().putBoolean("relayAllowed",allow).putString("mode",ConnectionManager.MODES[mode]).apply();
@@ -3154,7 +3188,7 @@ public class MainActivity extends Activity {
             else if(!online&&connection!=null)connection.reset(true);
             openConnectionSheet();
         }));
-        card.addView(toggleRow("允许中继",relay?relayOrigin():"默认关闭。直连失败时可选用自己的服务器",relay,v->{
+        card.addView(toggleRow("允许中继",relay?(legacyRelay()?"未端到端加密 · ":"端到端加密 · ")+relayOrigin():"默认关闭。直连失败时可选用自己的服务器",relay,v->{
             if(relay)updateRoute(connectionMode()==3?0:connectionMode(),false);
             else confirmRelay(connectionMode());
         }));
@@ -3194,7 +3228,7 @@ public class MainActivity extends Activity {
     }
     private void openRouteModes(){
         LinearLayout card=sheetCard("连接策略");
-        String[] notes={allowedRelay()?"先尝试局域网，再尝试 P2P，最后使用中继":"优先局域网，其次 WebRTC 直连。中继已关闭", "只在手机能直接访问电脑时使用", "只用 WebRTC 传输业务数据，可在局域网内协商或交换双向码", "仅通过自己确认过的 HTTPS 中继连接"};
+        String[] notes={allowedRelay()?"先尝试局域网，再尝试 P2P，最后使用中继":"优先局域网，其次 WebRTC 直连。中继已关闭", "只在手机能直接访问电脑时使用", "只用 WebRTC 传输业务数据，可在局域网内协商或交换双向码", legacyRelay()?"旧中继 · 未端到端加密":"仅通过端到端加密中继连接"};
         for(int i=0;i<ConnectionManager.NAMES.length;i++){
             int entry=i;
             card.addView(makeSheetRow(connectionMode()==i?"check":"globe",ConnectionManager.NAMES[i],notes[i],v->{
@@ -3211,9 +3245,9 @@ public class MainActivity extends Activity {
             card.addView(makeSheetRow("link","粘贴连接码或链接","从自己的电脑复制新码",v->openPairing(null)));
         }else{
             TextView url=textView(relayOrigin(),15,cTx,true);url.setPadding(dp(4),dp(8),dp(4),dp(8));card.addView(url);
-            addHint(card,"手机和电脑分别与服务器建立加密连接。中继会终止 HTTPS，可能读取或记录会话、命令结果、代码和文件。请只信任自己管理或了解的服务器。");
+            addHint(card,legacyRelay()?"旧协议未端到端加密。服务器可读取或记录会话、命令结果、代码和文件。建议升级电脑和中继后重新配对。":"端到端加密 v1。只有手机和电脑能解密中继传输的业务内容。服务器仍能看到网络地址、时间和流量大小。验证失败时不会切换到旧协议。");
             addHint(card,"这与模型 API 中转服务相互独立。开启后可随时关闭。");
-            TextView confirm=makePrimary("允许使用此中继");confirm.setOnClickListener(v->updateRoute(mode,true));card.addView(confirm,llp(MATCH,WRAP));
+            TextView confirm=makePrimary(legacyRelay()?"接受风险并允许旧中继":"允许使用此中继");confirm.setOnClickListener(v->updateRoute(mode,true));card.addView(confirm,llp(MATCH,WRAP));
         }
         card.addView(makeSheetRow("back","返回连接设置","保持当前选择",v->openConnectionSheet()));showSheetCard(card);
     }

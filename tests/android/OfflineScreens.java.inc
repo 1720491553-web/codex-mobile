@@ -7,7 +7,7 @@
     private void offlineScreen() {
         try {
             String demo = getIntent().getStringExtra("screen");
-            boolean sample = "sample".equals(demo), archived = "readonly".equals(demo), stream = "stream".equals(demo);
+            boolean sample = "sample".equals(demo) || "unassigned".equals(demo), archived = "readonly".equals(demo), stream = "stream".equals(demo);
             String theme = getIntent().getStringExtra("theme");
             if (theme != null) themeMode = theme;
             JSONObject state = new JSONObject();
@@ -31,8 +31,13 @@
                 items.put(new JSONObject().put("kind", "assistant").put("id", "a1").put("text", "**今天完成了三项界面调整**\n\n• 在侧栏增加了搜索，可以按标题或项目查找。\n• 把常用工具放进底栏，长按就能固定。\n• 调整了深色模式下的按钮和文字对比度。"));
                 items.put(new JSONObject().put("kind", "user").put("text", "文件也整理好了吗？").put("id", "q2"));
                 items.put(new JSONObject().put("kind", "assistant").put("id", "a2").put("text", stream ? "" : "整理好了。点下方的文件名可以预览内容，也可以点右侧的下载按钮保存到手机。"));
-                curThread = new JSONObject().put("id", id).put("title", "界面调整").put("items", items).put("busy",stream).put("archived", archived).put("readOnly", archived);
-                if (!stream) curThread.put("filesByTurn", new JSONObject().put("demo", new JSONArray().put(new JSONObject().put("name", "开发进度.md").put("size", 1852).put("change","new"))));
+                for(int i=0;i<items.length();i++)items.getJSONObject(i).put("turnId",i<3?"t1":"t2");
+                if(stream)items.getJSONObject(4).put("id","a1"); // reused ID, different turn
+                curThread = new JSONObject().put("turnId","t2").put("id", id).put("title", "界面调整").put("items", items).put("busy",stream).put("archived", archived).put("readOnly", archived);
+                JSONObject outputs=new JSONObject().put("t1",new JSONArray().put(new JSONObject().put("name","开发进度.md").put("size",1852).put("change","new").put("assistantMessageId","a1")));
+                if (!stream)outputs.put("t2",new JSONArray().put(new JSONObject().put("name","界面清单.txt").put("size",736).put("change","new")));
+                if ("unassigned".equals(demo))outputs.put("unmapped",new JSONArray().put(new JSONObject().put("name","旧版说明.txt").put("size",512)));
+                curThread.put("filesByTurn",outputs);
             }
             JSONArray plugins = new JSONArray(), skills = new JSONArray(), mcp = new JSONArray();
             plugins.put(new JSONObject().put("displayName","Documents").put("name","documents").put("enabled", true).put("developerName","OpenAI").put("shortDescription", "创建、阅读和编辑文档"));
@@ -71,8 +76,14 @@
                     final int k = n;
                     ui.postDelayed(() -> {
                         try {
-                            handleSse("delta", new JSONObject().put("threadId", "mock").put("itemId", "a2").put("field", "text").put("delta", k % 10 == 0 ? "示例 " : ".").toString());
-                            if (k==39) handleSse("turn", new JSONObject().put("threadId", "mock").put("busy",false).toString());
+                            JSONObject event=new JSONObject().put("threadId","mock").put("turnId","t2");
+                            handleSse("delta", new JSONObject(event.toString()).put("itemId", "a1").put("field", "text").put("delta", k % 10 == 0 ? "示例 " : ".").toString());
+                            JSONArray eventFiles=new JSONArray().put(new JSONObject().put("name","界面清单.txt").put("turnId","t2").put("assistantMessageId","a1").put("size",736));
+                            if (k==2) handleSse("livefiles",event.put("files",eventFiles).toString());
+                            if (k==39) {
+                                handleSse("turn",event.put("busy",false).toString());
+                                handleSse("files",event.put("files",eventFiles).toString());
+                            }
                         } catch (Exception e) {throw new RuntimeException(e);}
                     }, 3000 + n*80);
                 }

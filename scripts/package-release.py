@@ -5,18 +5,18 @@ import hashlib, json, re, subprocess, shutil, argparse
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT/'package.json').read_bytes())['version']
-assert VERSION == '1.9.0'
+assert VERSION == '1.10.0'
 RELAY = f'CodexRemote-Relay-v{VERSION}.sh'
 GUIDE = '中继部署教程.html'
 NAMES = ['LICENSE','THIRD_PARTY_NOTICES.md'] + ['licenses/'+n+'.txt' for n in
     'v1.8.0-MIT Apache-2.0 detect-libc-Apache-2.0 jsQR-Apache-2.0 MPL-2.0 native-dependencies qrcode-MIT WebRTC-notices webrtc-sdk-MIT ws-MIT'.split()]
 TOOL = ['scripts/relay-setup.cjs','scripts/relay-setup.cmd','dist/'+RELAY,'dist/'+GUIDE]
 BRIDGE = ['server.js','pair.html','index.html','qrcode.js','codex-icon.png','codex-cloud.png',
-          'lib/config.js','lib/thread-store.js','shared/relay-protocol.js','docs/relay.md','relay/README.md',
+          'lib/config.js','lib/artifacts.js','lib/thread-store.js','shared/relay-protocol.js','docs/relay.md','relay/README.md',
           'package.json','package-lock.json']
 BRIDGE += ['docs/images/relay-'+n+'.png' for n in ('steps','desktop','phone')]
 BRIDGE += ['desktop/connection/'+n+'.js' for n in
-           'connection-manager desktop-follow device-auth pairing-code pairing-ui relay-client relay-guide sse-resume webrtc-transport'.split()]
+           'connection-manager desktop-follow device-auth pairing-code pairing-ui relay-client relay-e2e relay-guide sse-resume webrtc-transport'.split()]
 SKILL = ['SKILL.md','start.cmd','start-parallel.cmd','start.cjs'] + ['references/'+s+'.md' for s in
          'connection-architecture reconnect-and-session-resume troubleshooting webrtc-pairing-protocol'.split()]
 MODULES = {
@@ -101,12 +101,14 @@ def main():
     dest=args.output.resolve();dest.mkdir(parents=True,exist_ok=True)
     if any(dest.iterdir()):raise ValueError('Select an empty output directory')
     subprocess.run(['node','scripts/bundle-relay.js'],cwd=ROOT,check=True)
-    bridge=BRIDGE+list(validate_deps());common=[(name,name) for name in NAMES]+[(Path(name).name,name) for name in TOOL]
+    # Resolve source links in the offline security notice against this release, not a moving branch.
+    security=re.sub(rb'\]\((?!https://)',f'](https://github.com/1720491553-web/codex-mobile/blob/v{VERSION}/'.encode(),data('SECURITY.md'))
+    bridge=BRIDGE+list(validate_deps());common=[(name,name) for name in NAMES]+[(Path(name).name,name) for name in TOOL]+[('SECURITY.md',security)]
     skill=[(name,'skills/codex-mobile/'+name) for name in SKILL]
     desktop=common+skill+[('bridge/'+n,n) for n in bridge]
     write_zip(dest/f'codex-mobile-skill-v{VERSION}.zip','CodexRemote-Skill',setup('skill',desktop))
     write_zip(dest/f'codex-mobile-plugin-v{VERSION}.zip','CodexRemote-Plugin',setup('plugin',desktop))
     write_zip(dest/f'CodexRemote-v{VERSION}-windows.zip','CodexRemote',common+[(n,n) for n in bridge]+[('skills/codex-mobile/'+n,s) for n,s in skill]+[('start-bridge.vbs','start-bridge.vbs')]+[(n+'.cmd',shortcut('skills/codex-mobile/',n)) for n in ('start','start-parallel')])
-    write_zip(dest/f'CodexRemote-Relay-v{VERSION}.zip','CodexRemote-Relay',[(Path(n).name,n) for n in TOOL]+[('LICENSE','LICENSE'),('licenses/ws-MIT.txt','licenses/ws-MIT.txt'),('licenses/v1.8.0-MIT.txt','licenses/v1.8.0-MIT.txt')])
+    write_zip(dest/f'CodexRemote-Relay-v{VERSION}.zip','CodexRemote-Relay',[(Path(n).name,n) for n in TOOL]+[('SECURITY.md',security),('LICENSE','LICENSE'),('licenses/ws-MIT.txt','licenses/ws-MIT.txt'),('licenses/v1.8.0-MIT.txt','licenses/v1.8.0-MIT.txt')])
     for name in (RELAY,GUIDE):shutil.copyfile(ROOT/'dist'/name,dest/name)
 if __name__=='__main__':main()

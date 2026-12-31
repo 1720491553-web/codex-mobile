@@ -4,6 +4,9 @@
 const { createHmac, timingSafeEqual } = require('node:crypto');
 const { once } = require('node:events');
 const LIMIT = 16000000, FRAME = 65536, MAX_STREAMS = 16;
+// Public transport constants only. The relay never needs a device key or an inner HTTP parser for v1.
+const E2E = Object.freeze({ version:1, magic:'CRE1', route:'/relay/e2e/v1', host:'/relay/host/e2e/v1',
+  type:'application/octet-stream', ready:'ready:e2e:1', minWire:110, maxWire:LIMIT+32768 });
 const phoneGate = secret => createHmac('sha256', secret).update('codex-remote/relay/mobile/v1').digest('hex');
 function matches(a,b) {
   return typeof a === 'string' && typeof b === 'string' && /^[a-f0-9]{64}$/.test(a) && /^[a-f0-9]{64}$/.test(b) && timingSafeEqual(Buffer.from(a),Buffer.from(b));
@@ -40,4 +43,4 @@ function writeTo(sink, ws, bytes) {
     once(sink,'drain').then(()=>{ if (ws.readyState===1) ws.resume(); },()=>ws.terminate());
   }
 }
-module.exports = { LIMIT, FRAME, MAX_STREAMS, phoneGate, matches, allowed, send, move, writeTo };
+module.exports = { E2E, LIMIT, FRAME, MAX_STREAMS, phoneGate, matches, allowed, send, move, writeTo };

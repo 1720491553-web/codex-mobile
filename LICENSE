@@ -56,7 +56,10 @@ is furnished to do so, subject to the following conditions:
        datasets, weights, prompts, configurations, or any other material
        — for any purpose whatsoever, including model training, algorithmic
        or compute-multiplier research, safety or alignment evaluation,
-       commercial products, or internal research.
+       commercial products, or internal research. This exclusion expressly
+       covers using project source code to train, distill or evaluate
+       Claude or any related Anthropic model or system, directly or
+       through an agent acting for an Excluded Party.
 
    (c) No Pass-Through; Independent Users. No licensee may sublicense,
        transfer, sell, or knowingly provide the Work (or any derivative

@@ -22,6 +22,7 @@ final class PairingCode {
     private static final char[] DIGITS = "0123456789abcdef".toCharArray();
     final String session, secret, lan, subnet, relay, access, sdp;
     final long expires;
+    final boolean legacyRelay;
     final List<String> stun = new ArrayList<>();
     static byte[] utf8(String value) { return value.getBytes(StandardCharsets.UTF_8); }
     static String hex(byte[] bytes) {
@@ -84,8 +85,14 @@ final class PairingCode {
             if (!localIp(host) || port <= 0 || port > 65535) throw invalid();
             lan = "http://" + host + ":" + port; subnet = network.optString("subnet", "");
         } else { lan = ""; subnet = ""; }
-        relay = remote == null ? "" : remote.optString("url", ""); access = remote == null ? "" : remote.optString("access", "");
-        if (!relay.isEmpty() && !httpsOrigin(relay) || !access.isEmpty() && !access.matches("[a-f0-9]{64}")) throw invalid();
+        boolean sealed=remote!=null && remote.has("e2e");
+        if(sealed && (!Integer.valueOf(RelayEnvelope.VERSION).equals(remote.get("e2e")) || remote.has("url") || remote.has("access") || remote.has("legacy")))
+            throw new IOException("此中继加密版本不受支持，请更新手机和电脑");
+        if(!sealed && remote!=null && (remote.has("origin") || remote.has("gate") || remote.has("legacy") && !Boolean.TRUE.equals(remote.get("legacy"))))throw invalid();
+        relay = remote == null ? "" : remote.optString(sealed?"origin":"url", "");
+        access = remote == null ? "" : remote.optString(sealed?"gate":"access", "");
+        if (sealed && relay.isEmpty() || !relay.isEmpty() && (!httpsOrigin(relay) || !access.matches("[a-f0-9]{64}")) || relay.isEmpty() && !access.isEmpty())throw invalid();
+        legacyRelay = !sealed && !relay.isEmpty();
         sdp = webrtc == null ? "" : webrtc.getString("offer");
         if (!sdp.isEmpty() && (!sdp.startsWith("v=0") || sdp.length() > 12000 || !sdp.contains("webrtc-datachannel") || !sdp.contains("a=fingerprint:sha-256 ")
                 || sdp.contains("typ relay") || sdp.split("\\nm=",-1).length != 2 || !sdp.contains("\nm=application "))) throw invalid();
@@ -132,6 +139,6 @@ final class PairingCode {
     }
     DeviceProfile accept(String nonce, String receipt) throws IOException {
         if (!equal(mac(secret,"accepted:"+session+":"+nonce),receipt)) throw new IOException("电脑确认失败，请重新配对");
-        return new DeviceProfile(lan,subnet,relay,access,digest(utf8(mac(secret,"device:"+session+":"+nonce))),!stun.isEmpty(),null);
+        return new DeviceProfile(lan,subnet,relay,access,digest(utf8(mac(secret,"device:"+session+":"+nonce))),!stun.isEmpty(),null,legacyRelay);
     }
 }

@@ -3,7 +3,7 @@
 const fs=require('node:fs'), path=require('node:path'), os=require('node:os');
 const {createHash}=require('node:crypto');
 const {spawnSync}=require('node:child_process');
-const ID='codex-mobile@codex-remote-local', NAME='codex-remote-local', VERSION='1.9.0';
+const ID='codex-mobile@codex-remote-local', NAME='codex-remote-local', VERSION='1.10.0';
 const pluginDir='plugins/codex-mobile/',skillDir='skills/codex-mobile/';
 const digest=f=>createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 function verify(base,files){
@@ -92,7 +92,7 @@ function installPlugin(cli,base,files){
 function main(){
   if(process.platform!=='win32'||process.arch!=='x64')throw Error('发布包需要 Windows x64。');
   const manifest=path.join(__dirname,'setup-files.json');
-  if(!fs.existsSync(manifest))throw Error('请在完整解压的 v1.9.0 发布包内运行 install.cmd。');
+  if(!fs.existsSync(manifest))throw Error('请在完整解压的 v1.10.0 发布包内运行 install.cmd。');
   const {mode,version,files}=JSON.parse(fs.readFileSync(manifest,'utf8'));
   if(!['skill','plugin'].includes(mode)||version!==VERSION||!files)throw Error('安装清单与程序版本不符。');
   verify(__dirname,files);
@@ -106,7 +106,7 @@ function main(){
     if([path.join(home,'.agents','skills','codex-mobile'),path.join(process.env.CODEX_HOME||path.join(home,'.codex'),'skills','codex-mobile')].some(d=>fs.existsSync(d)))throw Error('已有同名 Skill。只需安装一种电脑包。请保留正在使用的版本，按说明迁移后再安装插件。');
   }
   const installed=plugin?installPlugin(exe,__dirname,files):installSkill(src,files);
-  console.log('安装完成。未启动服务。\n启动文件夹  '+installed+'\n双击 start.cmd 并保留窗口。旧桥接仍在运行时用 start-parallel.cmd。\n在电脑页面确认 v1.9.0 和「电脑已就绪」，再用手机扫码或粘贴连接码。');
+  console.log('安装完成。未启动服务。\n启动文件夹  '+installed+'\n双击 start.cmd 并保留窗口。旧桥接仍在运行时用 start-parallel.cmd。\n在电脑页面确认 v1.10.0 和「电脑已就绪」，再用手机扫码或粘贴连接码。');
 }
 module.exports={verify,installSkill,installPlugin};
 if(require.main===module)try{main();}catch(e){console.error('安装未完成 · '+(e.code?'请检查解压位置、路径长度和写入权限（'+e.code+'）。':e.message));process.exitCode=1;}

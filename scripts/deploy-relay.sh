@@ -11,7 +11,7 @@ network=codex-remote-private
 volume=codex-remote-https-data
 owner=org.codex-remote.managed
 config="$area/relay-config.json"
-image=codex-remote-local:1.9.0
+image=codex-remote-local:1.10.0
 edge_image=caddy:2.11.9-alpine
 node_image=node:24-alpine
 fail(){ printf '%s\n' "$*" >&2; exit 1; }
@@ -147,9 +147,16 @@ if [[ "$interrupted" == true && "$operation" != recover && "$operation" != stop 
   fail '检测到中断的更新。请先选 8 或运行 recover。原配置和容器均已保留。'
 fi
 health(){
-  local attempt max=${1:-1}
+  local attempt result max=${1:-1}
   for ((attempt=1;attempt<=max;attempt++));do
-    if curl --noproxy '*' --fail --silent --max-time 5 --resolve "$domain:443:127.0.0.1" "https://$domain/healthz" | grep -q '"service":"codex-remote-relay"';then
+    if result=$(curl --noproxy '*' --fail --silent --max-time 5 --resolve "$domain:443:127.0.0.1" "https://$domain/healthz") && [[ "$result" == *'"service":"codex-remote-relay"'* ]];then
+      if [[ "$result" == *'"e2e":[1]'* ]];then
+        printf '%s\n' '支持端到端加密 v1。请在手机「仅中继」验证实际连接。'
+      elif [[ "${2:-}" == require-e2e ]];then
+        printf '%s\n' '新版中继未报告端到端加密能力，请检查部署版本。' >&2;return 1
+      else
+        printf '%s\n' '旧中继未端到端加密。请使用新版脚本执行 update。' >&2
+      fi
       printf 'HTTPS 已就绪 https://%s/healthz\n' "$domain";return 0
     fi
     if (( attempt < max ));then sleep 3;fi
@@ -317,7 +324,7 @@ if ! docker run "${common[@]}" --name "$edge" -p 80:80 -p 443:443 -e "RELAY_DOMA
   stop_managed;fail '无法启动 HTTPS，请检查 80 和 443 是否被其他服务占用。脚本不会停止其他服务。'
 fi
 printf '%s\n' '正在等待 HTTPS 证书，请稍候。'
-health 16
+health 16 require-e2e
 trap cleanup EXIT
 trap - INT TERM HUP
 if [[ "$operation" == update ]];then

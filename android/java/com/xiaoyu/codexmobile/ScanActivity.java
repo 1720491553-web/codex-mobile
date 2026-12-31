@@ -367,7 +367,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
             canvas.drawPath(p, cornerPaint);
 
             canvas.drawText("对准电脑上的二维码，自动识别", w / 2f, frame.bottom + dp(40), textPaint);
-            canvas.drawText("电脑上打开配对页：桌面「Codex 远程」或 http://127.0.0.1:8787/pair", w / 2f, frame.bottom + dp(62), textPaint);
+            canvas.drawText("电脑端运行新版 start.cmd，打开一次性配对页", w / 2f, frame.bottom + dp(62), textPaint);
         }
     }
 }

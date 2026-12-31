@@ -165,9 +165,9 @@ public final class PairingActivity extends Activity {
     }
 
     static void showComputerHelp(Activity owner, boolean dark) {
-        String text = "1. 在电脑解压 v1.9.0 的完整 Skill 或 Windows 插件包。单独的 SKILL.md 不能生成连接码。\n\n"
+        String text = "1. 在电脑解压 v1.10.0 的完整 Skill 或 Windows 插件包。单独的 SKILL.md 不能生成连接码。\n\n"
                 + "2. 双击 start.cmd，保留窗口。若旧桥接还在工作，请使用 start-parallel.cmd，保留原有配对。\n\n"
-                + "3. 电脑浏览器会打开配对页。确认顶部有「v1.9.0 · 一次性连接码」，等电脑就绪后扫码或复制连接码。\n\n"
+                + "3. 电脑浏览器会打开配对页。确认顶部有「v1.10.0 · 一次性连接码」，等电脑就绪后扫码或复制连接码。\n\n"
                 + "4. 同一网络选「同一局域网」。使用移动网络时可选「跨网直连」，再把手机回传码交给电脑。\n\n"
                 + "连接码一次有效，最长 10 分钟。请勿发送给其他人。";
         int theme = dark ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert;
@@ -218,7 +218,7 @@ public final class PairingActivity extends Activity {
         boolean legacyRemote = link != null && link.origin.startsWith("https://");
         boolean allow = ticket != null && !ticket.relay.isEmpty() && ticket.sdp.isEmpty();
         relayConsent.setVisibility(allow ? View.VISIBLE : View.GONE);
-        if (allow) relayConsent.setText("通过 " + ticket.relay + " 配对并允许中继。中继可读取或记录会话、命令和文件。仅信任此服务器时勾选。");
+        if (allow) relayConsent.setText("通过 " + ticket.relay + (ticket.legacyRelay ? " 配对。旧中继未端到端加密，服务器可读取会话、命令和文件。仅信任时允许。" : " 配对并允许端到端加密中继。服务器可见地址、时间和流量大小。"));
         boolean needs = legacyRemote || ticket != null && ticket.lan.isEmpty() && ticket.sdp.isEmpty();
         connect.setEnabled(!busy && (link != null || ticket != null) && !legacyRemote && (!needs || relayConsent.isChecked()));
         connect.setAlpha(connect.isEnabled() ? 1f : 0.48f);
@@ -226,7 +226,7 @@ public final class PairingActivity extends Activity {
         connect.setText(ticket != null && !ticket.sdp.isEmpty() ? "生成手机回传码" : "连接电脑");
         if (ticket != null) {
             if (!ticket.sdp.isEmpty()) note("跨网直连 · 需把手机回传码交给电脑。" + (ticket.stun.isEmpty() ? "未使用 STUN。" : "将向 STUN 服务查询地址映射，服务可见网络地址。") + (ticket.relay.isEmpty()?"":" 中继默认关闭。"), false);
-            else note(relayConsent.isChecked() ? "已选择通过 HTTPS 中继配对" : ticket.lan.isEmpty()?"此连接码只提供中继地址，请先核对。":"局域网 · " + ticket.lan, false);
+            else note(relayConsent.isChecked() ? (ticket.legacyRelay ? "旧中继 · 未端到端加密" : "端到端加密配对 · v1") : ticket.lan.isEmpty()?"此连接码只提供中继地址，请先核对。":"局域网 · " + ticket.lan, false);
         } else if (legacyRemote) note("这是旧版跨网链接。请在电脑上双击新版 start.cmd。旧桥接仍在运行时，用 start-parallel.cmd 打开新配对页，再复制一次性连接码。", true);
         else if (link != null) note("旧版配对 · " + link.origin + "。请核对地址，仅在可信网络使用。", false);
         else if (field.length() == 0) note("也可以长按输入框粘贴，或使用 Ctrl+V。", false);
@@ -312,6 +312,7 @@ public final class PairingActivity extends Activity {
             } catch (Exception | LinkageError e) {
                 if (rtc != null) rtc.close(); pendingPeer=null;
                 String hint = e instanceof LinkageError ? "手机缺少匹配的 WebRTC 组件，请安装通用 APK。" :
+                    relay && !code.legacyRelay ? "端到端配对失败。请核对中继、电脑和手机版本，校时后生成新码。不会降级。" :
                     code.sdp.isEmpty() ? "电脑没有确认配对。请检查网络、服务和连接码有效期，再重新生成。" : ConnectionManager.HELP + " 请在电脑重新生成直连码。";
                 runOnUiThread(() -> { if (!cancelled && !isFinishing() && !isDestroyed()) { hideAnswer(); working(false); note(hint,true); } });
             }

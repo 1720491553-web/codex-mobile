@@ -17,7 +17,7 @@ function renderGuide({offline=false,admin=false}={}){
   const html=[];
   const link=admin?'/relay-guide':'/pair';
   const back=offline?'图文说明 · 本机离线阅读':('<a href="'+link+'">'+(admin?'返回部署教程':'返回配对页')+'</a>');
-  html.push('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>自建中继'+(admin?'管理员手册':'部署教程')+' · Codex 远程</title><style>'+style+'</style></head><body id="top"><header><b>Codex 远程 · 1.9</b>'+back+'</header><main>');
+  html.push('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>自建中继'+(admin?'管理员手册':'部署教程')+' · Codex 远程</title><style>'+style+'</style></head><body id="top"><header><b>Codex 远程 · 1.10.0</b>'+back+'</header><main>');
   const inline=line=>esc(line).replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
     .replace('[管理员恢复说明](../relay/README.md)','<a href="'+(offline?'#admin':'/relay-admin')+'">管理员恢复说明</a>')
     .replace('[中文部署教程](../docs/relay.md)','<a href="'+(offline?'#top':'/relay-guide')+'">中文部署教程</a>');

@@ -47,7 +47,7 @@ async function historyFixture() {
     if(path.dirname(home)===path.resolve(os.tmpdir()) && path.basename(home).startsWith('mobile-isolated-reader-'))fs.rmSync(home,{recursive:true,force:true,maxRetries:6});
   }
   try {
-    await rpc('initialize',{clientInfo:{name:'mobile-test',title:'Offline fixture',version:'1.9.0'},capabilities:{}});
+    await rpc('initialize',{clientInfo:{name:'mobile-test',title:'Offline fixture',version:'1.10.0'},capabilities:{}});
     child.stdin.write('{"method":"initialized","params":{}}\n');
     const {thread}=await rpc('thread/read',{threadId:uid,includeTurns:true});
     if(thread.id!==uid || thread.turns.length!==500 || thread.turns.at(-1).items.at(-1)?.text!=='准备测试')throw Error('Unexpected synthetic data');

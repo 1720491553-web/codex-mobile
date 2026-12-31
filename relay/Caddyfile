@@ -11,9 +11,9 @@
 		X-Frame-Options DENY
 		-Server
 	}
-	@allowed path /healthz /api/* /relay/host /relay/stream/*
+	@allowed path /healthz /api/* /relay/host /relay/host/e2e/v1 /relay/e2e/v1 /relay/e2e/v1/session /relay/stream/*
 	handle @allowed {
-		# Caddy streams text/event-stream natively and cancels the upstream when a phone leaves.
+		# Unknown-length ciphertext streams flush immediately. Keep client disconnect propagation.
 		reverse_proxy codex-remote-relay:8080
 	}
 	handle {
