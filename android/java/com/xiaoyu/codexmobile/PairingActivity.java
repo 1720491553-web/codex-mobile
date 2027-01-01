@@ -94,7 +94,7 @@ public final class PairingActivity extends Activity {
         back.setOnClickListener(v -> finish());
         layout.addView(back, new LinearLayout.LayoutParams(WRAP, dp(48)));
         layout.addView(label("连接电脑", 24, text, true), row(22));
-        layout.addView(label("在电脑端运行 start.cmd，看到「电脑已就绪」后点「复制连接码」。也可从图片识别二维码。", 15, muted, false), row(10));
+        layout.addView(label("在电脑的 Codex 远程中启动服务，点「复制连接码」。也可从图片识别二维码。", 15, muted, false), row(10));
         LinearLayout entry = new LinearLayout(this);
         entry.setGravity(Gravity.CENTER_VERTICAL);
         entry.setBackground(round(surface, 18, stroke));
@@ -165,10 +165,9 @@ public final class PairingActivity extends Activity {
     }
 
     static void showComputerHelp(Activity owner, boolean dark) {
-        String text = "1. 在电脑解压 v1.10.0 的完整 Skill 或 Windows 插件包。单独的 SKILL.md 不能生成连接码。\n\n"
-                + "2. 双击 start.cmd，保留窗口。若旧桥接还在工作，请使用 start-parallel.cmd，保留原有配对。\n\n"
-                + "3. 电脑浏览器会打开配对页。确认顶部有「v1.10.0 · 一次性连接码」，等电脑就绪后扫码或复制连接码。\n\n"
-                + "4. 同一网络选「同一局域网」。使用移动网络时可选「跨网直连」，再把手机回传码交给电脑。\n\n"
+        String text = "1. 打开电脑上的 Codex 远程或 Codex 工作台，进入「远程连接」。\n\n"
+                + "2. 点击「启动远程」，选择手机可访问的网卡。请仅在可信网络使用局域网直连。\n\n"
+                + "3. 扫描二维码或粘贴连接码。跨网时可使用 WebRTC 回传码或已配置的加密中继。\n\n"
                 + "连接码一次有效，最长 10 分钟。请勿发送给其他人。";
         int theme = dark ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert;
         new android.app.AlertDialog.Builder(owner, theme).setTitle("在电脑上获取连接码")
@@ -227,7 +226,7 @@ public final class PairingActivity extends Activity {
         if (ticket != null) {
             if (!ticket.sdp.isEmpty()) note("跨网直连 · 需把手机回传码交给电脑。" + (ticket.stun.isEmpty() ? "未使用 STUN。" : "将向 STUN 服务查询地址映射，服务可见网络地址。") + (ticket.relay.isEmpty()?"":" 中继默认关闭。"), false);
             else note(relayConsent.isChecked() ? (ticket.legacyRelay ? "旧中继 · 未端到端加密" : "端到端加密配对 · v1") : ticket.lan.isEmpty()?"此连接码只提供中继地址，请先核对。":"局域网 · " + ticket.lan, false);
-        } else if (legacyRemote) note("这是旧版跨网链接。请在电脑上双击新版 start.cmd。旧桥接仍在运行时，用 start-parallel.cmd 打开新配对页，再复制一次性连接码。", true);
+        } else if (legacyRemote) note("这是旧版跨网链接。请打开 Codex 远程，重新生成一次性连接码。", true);
         else if (link != null) note("旧版配对 · " + link.origin + "。请核对地址，仅在可信网络使用。", false);
         else if (field.length() == 0) note("也可以长按输入框粘贴，或使用 Ctrl+V。", false);
         else if (field.getText().toString().trim().startsWith("CR2.")) {

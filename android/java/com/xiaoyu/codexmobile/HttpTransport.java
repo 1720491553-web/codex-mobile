@@ -111,7 +111,8 @@ abstract class HttpTransport implements RemoteTransport {
     }
     private volatile byte[] epoch;
     private RemoteResponse deviceCall(String path,byte[] body,int read,String proof) throws IOException {
-        if(!relay || profile.legacyRelay){
+        if(relay && profile.legacyRelay)throw new IOException("旧中继已停用，请重新配对");
+        if(!relay){
             return call(network,origin,path,body,timeout,read,proof,relay?profile.access:"",profile.legacy==null?"":profile.legacy.token,live);
         }
         byte[] current=epoch;
@@ -123,7 +124,8 @@ abstract class HttpTransport implements RemoteTransport {
         String nonce=PairingCode.nonce();
         byte[] claim=PairingCode.utf8(code.proof(nonce,"").toString());
         String origin=useRelay?code.relay:code.lan;
-        try(RemoteResponse res=useRelay && !code.legacyRelay ?
+        if(useRelay && code.legacyRelay)throw new IOException("旧中继已停用，请重新配对");
+        try(RemoteResponse res=useRelay ?
             encrypted(network,origin,code.access,code.secret,session(network,origin,code.access,10000,null),"/api/connect/claim",claim,"",10000,12000,null) :
             call(network,origin,"/api/connect/claim",claim,useRelay?10000:3500,12000,"",useRelay?code.access:"","",null)){
             if(res.status==410)throw new IOException("连接码已使用或过期，请在电脑重新生成");

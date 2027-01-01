@@ -164,8 +164,8 @@ public class MainActivity extends Activity {
     private LinearLayout promptRow, navContainer;
     private HorizontalScrollView fileRail;
     private static final String[][] DESTINATIONS = {
-        {"library", "资料库"}, {"folder", "项目"}, {"plugin", "插件"}, {"spark", "技能"},
-        {"filter", "MCP"}, {"photo", "图片"}, {"archive", "已归档"}, {"settings", "设置"}
+        {"library", "资料库"}, {"folder", "项目"}, {"shield", "等待确认"},
+        {"photo", "图片"}, {"archive", "已归档"}, {"settings", "设置"}
     };
     private FrameLayout chatStage;
     private TextView composerModel, composerEffort;
@@ -223,22 +223,25 @@ public class MainActivity extends Activity {
             String path = savedInstanceState.getString("capture");
             if (path != null) capture = Uri.parse(path);
         }
-        themeMode = prefs.getString("theme", "dark");
+        themeMode = prefs.getString("theme", "system");
         applyColorSet();
         DeviceProfile profile = DeviceProfile.load(prefs);
-        if (profile != null) {
+        if (profile != null && !getIntent().getBooleanExtra("practice",false)) {
             baseUrl = profile.primary();
             connection = new ConnectionManager(this, prefs, profile, () -> ui.post(this::routeChanged));
             buildUi();
+            askNotification();
             loadState();
         } else {
-            showWelcome(null);
+            if (getIntent().getBooleanExtra("practice",false)) practice();
+            else showWelcome(null);
         }
     }
 
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        promptApproval();
         scheduleStatusCheck(); tickActivity();
     }
     @Override protected void onPause() {
@@ -257,7 +260,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if(approvalDialog!=null){approvalDialog.dismiss();approvalDialog=null;}
         destroyed = true;
+        if (!lastStage.isEmpty()) stopService(new Intent(this,ProgressService.class));
         ui.removeCallbacksAndMessages(null);
         closeSheet();
         ++sseRun;
@@ -279,6 +284,7 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (sheetDlg != null && sheetDlg.isShowing()) { closeSheet(); return; }
+        if (demoMode) { if(getIntent().getBooleanExtra("practice",false))finish();else recreate();return; }
         if (drawerOpen) { closeDrawer(); return; }
         if (pageOpen) { closePage(); return; }
         if (composing) { input.clearFocus(); setComposing(false); return; }
@@ -296,11 +302,11 @@ public class MainActivity extends Activity {
             cTx = 0xFFF5F5F5; cTx2 = 0xFFD1D1D1; cTx3 = 0xFFA5A5A5; cLine = 0xFF303030; cLine2 = 0xFF424242;
             cUser = 0xFF303030;
         } else {
-            cBg = 0xFFFFFFFF; cBg2 = 0xFFFAFAFA; cCard = 0xFFFFFFFF; cCard2 = 0xFFF3F3F3;
-            cTx = 0xFF0D0D0D; cTx2 = 0xFF444444; cTx3 = 0xFF6B6B6B; cLine = 0xFFE5E5E5; cLine2 = 0xFFD4D4D4;
-            cUser = 0xFFEFF1F3;
+            cBg = 0xFFFFFFFF; cBg2 = 0xFFFAFAFA; cCard = 0xFFFFFFFF; cCard2 = 0xFFF2F3FC;
+            cTx = 0xFF171D34; cTx2 = 0xFF53607A; cTx3 = 0xFF6B6B6B; cLine = 0xFFE5E5E5; cLine2 = 0xFFD4D4D4;
+            cUser = 0xFFEEEDFF;
         }
-        cPurple = dark ? 0xFF98B9FF : 0xFF245DC5; cGreen = dark ? 0xFF62D8AD : 0xFF087E62; cRed = dark ? 0xFFFF928C : 0xFFC5332A;
+        cPurple = dark ? 0xFF98B9FF : 0xFF5146DC; cGreen = dark ? 0xFF62D8AD : 0xFF087E62; cRed = dark ? 0xFFFF928C : 0xFFC5332A;
     }
 
     private String effectiveTheme() {
@@ -435,7 +441,7 @@ public class MainActivity extends Activity {
             if (m != null && model.equals(m.optString("id"))) { n = value(m, "displayName", model); break; }
         }
         n = n == null ? "GPT" : n.replaceFirst("(?i)^gpt[-\\s]*", "").replace('-', ' ').trim();
-        if (n.length() > 16) n = n.substring(0, 16);
+        n = n.replace("__via__", " · ");
         StringBuilder sb = new StringBuilder();
         for (String part : n.split(" ")) {
             if (part.isEmpty()) continue;
@@ -616,6 +622,7 @@ public class MainActivity extends Activity {
         });
     }
     private void disconnected(String msg) {
+        pendingApprovals.clear();deferredRequests.clear();resolveRequest(shownApproval);if(!lastStage.isEmpty())stage("已断开");
         online = false;
         connectionIssue = msg;
         ui.removeCallbacks(checkLive);
@@ -631,6 +638,7 @@ public class MainActivity extends Activity {
         ready = snapshot.optBoolean("ready", ready);
         JSONObject state = snapshot.optJSONObject("state");
         applyState(state);
+        if(state!=null)syncApprovals(state.optJSONArray("approvals"));
         curThread = snapshot.optJSONObject("thread");
         if (curThread != null) {
             String id = value(curThread, "id", "");
@@ -884,7 +892,10 @@ public class MainActivity extends Activity {
                 if ("delta".equals(ev) || "item".equals(ev) || "turn".equals(ev)) lastDeltaAt=nowMs();
             }
             switch (ev) {
+                case "approval": acceptRequest(d); break;
+                case "approvalResolved": resolveRequest(d.optString("id"));break;
                 case "resumed":
+                    refreshApprovals();
                     if (!currentThreadId.equals(value(d,"currentThreadId",""))) { eventCursor=""; loadState(); break; }
                     online=true; ready=d.optBoolean("ready",ready); connectionIssue="";
                     updateBusy();refreshThreads();scheduleStatusCheck();recoverTask();
@@ -945,6 +956,7 @@ public class MainActivity extends Activity {
                     if (drawerOpen) renderDrawerList();
                     break;
                 case "turn":
+                    if(currentThreadId.equals(d.optString("threadId")))stage(d.optBoolean("busy")?"正在思考":value(d,"error","").isEmpty()?"已完成":"失败");
                     if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
                         curThread.put("busy", d.optBoolean("busy", false));
                         if(d.has("turnId") || d.optBoolean("busy"))curThread.put("turnId",value(d,"turnId",""));
@@ -961,6 +973,8 @@ public class MainActivity extends Activity {
                     if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
                         JSONObject it = d.optJSONObject("item");
                         if (it != null) {
+                            String activity=it.optString("kind");
+                            stage("command".equals(activity)?"执行命令":"filechange".equals(activity)?"修改文件":"assistant".equals(activity)?"生成回复":"正在思考");
                             upsertItem(curThread, it);
                             if ("assistant".equals(it.optString("kind")) && assistantViews.containsKey(itemKey(it))) queueDelta(it);
                             else scheduleRender();
@@ -1049,10 +1063,266 @@ public class MainActivity extends Activity {
     }
 
     // ==================== 欢迎页与主界面 ====================
+    private boolean demoMode;
+    private TextView demoModel, demoStage;
+    private String lastStage="";
+    private final java.util.LinkedHashMap<String, JSONObject> pendingApprovals=new java.util.LinkedHashMap<>();
+    private Dialog approvalDialog;
+    private String shownApproval="";
+    private final java.util.Set<String> deferredRequests=new java.util.HashSet<>();
+    private void reviewApprovals(){
+        deferredRequests.clear();
+        promptApproval();
+    }
+    private void arrive(View v) {
+        v.setAlpha(.35f); v.setTranslationY(dp(14));
+        v.animate().alpha(1f).translationY(0).setDuration(210).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
+    private void legal(){
+        LinearLayout card=sheetCard("关于 Codex 远程");
+        addHint(card,"© 2026 1720491553-web and Codex Mobile contributors");
+        for(String name:new String[]{"LICENSE","v1.8.0-MIT.txt","Apache-2.0.txt","webrtc-sdk-MIT.txt","WebRTC-notices.txt"}){
+            card.addView(makeSheetRow("folder",name,"",v->{
+                try(java.io.InputStream in=getAssets().open("licenses/"+name);
+                    java.util.Scanner input=new java.util.Scanner(in,"UTF-8").useDelimiter("\\A")){
+                    new android.app.AlertDialog.Builder(this).setTitle(name).setMessage(input.next()).setPositiveButton("关闭",null).show();
+                }catch(Exception e){toast("无法读取许可文件");}
+            }));
+        }
+        showSheetCard(card);
+    }
+    private void practice(){
+        demoMode=true;
+        applySystemBars();
+        try{
+            modelsArr=new JSONArray();
+            for(String channel:new String[]{"A","B"}){
+                modelsArr.put(new JSONObject().put("id","gpt-6.3-astra__via__"+channel)
+                  .put("displayName","GPT 6.3 Astra · 模拟渠道 "+channel)
+                  .put("efforts",new JSONArray(java.util.Arrays.asList(EFFORT_KEYS))));
+            }
+            model=modelsArr.getJSONObject(0).getString("id");effort="high";
+        }catch(Exception ignored){}
+        root=new FrameLayout(this);
+        root.setBackgroundColor(cBg2);
+        ScrollView container=new ScrollView(this);
+        LinearLayout body=stack(true);
+        body.setPadding(dp(22),dp(44),dp(22),dp(28));
+        body.addView(textView("离线模拟",28,cTx,true));
+        addHint(body,"仅在本机演示，不连接电脑或请求模型。");
+        demoStage=textView("已就绪",17,cGreen,true);
+        demoStage.setOnClickListener(v->reviewApprovals());
+        demoStage.setBackground(roundBg(cCard2,18,0));
+        demoStage.setPadding(dp(18),dp(25),dp(18),dp(25));
+        body.addView(demoStage,llpMargin(MATCH,WRAP,0,28,0,20));
+        addSectionLabel(body,"模型与思考强度");
+        demoModel=textView(modelShort()+" · "+effortLabel(effort),16,cPurple,true);
+        demoModel.setOnClickListener(v->openModelSheet(false));
+        body.addView(demoModel,llpMargin(MATCH,dp(56),0,0,0,24));
+        TextView send=makePrimary("模拟任务与审批");
+        send.setOnClickListener(v->{
+            if(!pendingApprovals.isEmpty()){reviewApprovals();return;}
+            askNotification();send.setEnabled(false);
+            stage("正在思考");
+            ui.postDelayed(()->stage("执行命令"),1000);
+            ui.postDelayed(()->{
+                send.setEnabled(true);
+                try{
+                    boolean command=getIntent().getBooleanExtra("longPreview",false);
+                    String detail=command?"echo offline-preview"+new String(new char[32]).replace("\0","\n  --example <模拟参数>"):"创建文件  ·  example.txt";
+                    acceptRequest(new JSONObject().put("id","demo").put("threadId","离线演示").put("title",command?"执行命令":"修改文件").put("detail",detail));
+                }catch(Exception ignored){}
+            },2100);
+        });
+        body.addView(send,llp(MATCH,WRAP));
+        body.addView(makeSheetRow("close","退出模拟","",v->onBackPressed()));
+        container.addView(body);root.addView(container);setContentView(root);arrive(body);
+    }
+    private void askNotification(){
+        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED
+            && !prefs.getBoolean("askedProgress",false)){
+            prefs.edit().putBoolean("askedProgress",true).apply();
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},2008);
+        }
+    }
+    private void stage(String text){
+        if(destroyed)return;
+        if(demoMode && demoStage!=null)demoStage.setText(text);
+        if(!pendingApprovals.isEmpty())text="等待确认";
+        if(text.equals(lastStage))return;
+        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)return;
+        try{startForegroundService(new Intent(this,ProgressService.class).putExtra("state",text));lastStage=text;}
+        catch(IllegalStateException | SecurityException ignored){}
+    }
+    private void acceptRequest(JSONObject data){
+        String key=value(data,"id","");
+        if(key.isEmpty())return;
+        pendingApprovals.put(key,data);stage("等待确认");promptApproval();
+    }
+    private void syncApprovals(JSONArray list){
+        if(list==null)return;
+        pendingApprovals.clear();
+        for(int i=0;i<list.length();i++){
+            JSONObject item=list.optJSONObject(i);
+            if(item!=null && item.has("id"))pendingApprovals.put(item.optString("id"),item);
+        }
+        deferredRequests.retainAll(pendingApprovals.keySet());
+        if(!pendingApprovals.containsKey(shownApproval))resolveRequest(shownApproval);
+        if(!pendingApprovals.isEmpty()){stage("等待确认");promptApproval();}
+    }
+    private void resolveRequest(String key){
+        pendingApprovals.remove(key);
+        deferredRequests.remove(key);
+        if(key.equals(shownApproval) && approvalDialog!=null){approvalDialog.dismiss(); approvalDialog=null;shownApproval="";}
+        if(pendingApprovals.isEmpty() && "等待确认".equals(lastStage))stage("等待电脑更新");
+        ui.post(this::promptApproval);
+    }
+    private void promptApproval(){
+        if(destroyed || !foreground || isFinishing() || approvalDialog!=null || pendingApprovals.isEmpty())return;
+        JSONObject first=null;
+        for(String key:pendingApprovals.keySet()){
+            if(!deferredRequests.contains(key)){first=pendingApprovals.get(key);break;}
+        }
+        if(first==null)return;
+        final JSONObject req=first;
+        String id=req.optString("id");
+        boolean turn="turn".equals(req.optString("scope"));
+        boolean sessionWrite="session".equals(req.optString("scope"));
+        boolean files=sessionWrite || "修改文件".equals(req.optString("title"));
+        String session=value(req,"threadId","当前会话");
+        for(int i=0;i<threadsArr.length();i++){
+            JSONObject t=threadsArr.optJSONObject(i);
+            if(session.equals(value(t,"id",""))){ session=value(t,"title",session); break; }
+        }
+        final Dialog dialog=new Dialog(this,dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
+        approvalDialog=dialog;
+        shownApproval=id;
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        FrameLayout overlay=new FrameLayout(this);
+        overlay.setBackgroundColor(dark?0x9A050611:0x59121A35);
+        LinearLayout sheet=stack(true);
+        sheet.setBackground(topRoundBg(dark?0xff1c1f2c:Color.WHITE,30));
+        sheet.setPadding(dp(24),dp(10),dp(24),dp(20));
+        View grab=new View(this);
+        grab.setBackground(roundBg(dark?0xff4a5067:0xffd9ddea,2,0));
+        LinearLayout.LayoutParams grip=llpMargin(dp(36),dp(4),0,0,0,21);
+        grip.gravity=Gravity.CENTER_HORIZONTAL;
+        sheet.addView(grab,grip);
+        LinearLayout heading=stack(false);
+        Glyph badge=new Glyph(this,"shield",cPurple,26);
+        badge.setBackground(roundBg(dark?0xff303554:0xffefedff,16,0));
+        heading.addView(badge,llpMargin(dp(50),dp(50),0,0,14,0));
+        LinearLayout title=stack(true);
+        TextView action=textView(turn?"授予本轮权限吗？":sessionWrite?"授权目录写入吗？":files?"允许修改文件吗？":"允许执行命令吗？",21,cTx,true);
+        if(Build.VERSION.SDK_INT>=28)action.setAccessibilityHeading(true);
+        title.addView(action);
+        TextView subtitle=single("会话  ·  "+session,13,cTx2,false);
+        subtitle.setOnClickListener(v->{subtitle.setSingleLine(false);subtitle.setText("会话  ·  "+sessionTitle(req));});
+        title.addView(subtitle,llpMargin(MATCH,WRAP,0,3,0,0));
+        heading.addView(title,grow());
+        TextView later=textView("稍后",15,cTx2,false);
+        later.setGravity(Gravity.CENTER);
+        later.setBackground(touch(0,12));
+        later.setOnClickListener(v->dialog.cancel());
+        heading.addView(later,llp(dp(55),dp(48)));
+        sheet.addView(heading);
+        LinearLayout detail=stack(true);
+        detail.setBackground(roundBg(dark?0xff262a39:0xfff6f7fc,17,dark?0xff383f51:0xffe8eaf4));
+        detail.setPadding(dp(18),dp(15),dp(18),dp(17));
+        LinearLayout caption=stack(false);
+        caption.addView(new Glyph(this,files?"fileEdit":"terminal",cPurple,18),llp(dp(19),dp(19)));
+        caption.addView(textView(turn?"申请的权限":sessionWrite?"目录授权":files?"文件操作":"即将执行",14,cPurple,true),llpMargin(WRAP,WRAP,7,0,0,0));
+        if(demoMode){
+            caption.addView(new Space(this),grow());
+            caption.addView(textView("仅模拟",12,cTx2,false));
+        }
+        detail.addView(caption);
+        String raw=value(req,"detail","电脑未提供操作详情");
+        TextView content=textView(raw,16,cTx,false);
+        content.setTextIsSelectable(true);
+        content.setLineSpacing(dp(4),1f);
+        if(!files)content.setTypeface(Typeface.MONOSPACE);
+        detail.addView(content,llpMargin(MATCH,WRAP,0,10,0,0));
+        String context=value(req,"cwd","");
+        String reason=value(req,"reason","");
+        if(!context.isEmpty())detail.addView(textView("工作目录  "+context,13,cTx2,false),llpMargin(MATCH,WRAP,0,8,0,0));
+        if(!reason.isEmpty() && !reason.equals(raw))detail.addView(textView(reason,14,cTx2,false),llpMargin(MATCH,WRAP,0,8,0,0));
+        MaxScrollView scroller=new MaxScrollView(this,(int)(getResources().getDisplayMetrics().heightPixels*.39f));
+        scroller.addView(detail);
+        LinearLayout.LayoutParams bodyParams=llpMargin(MATCH,WRAP,0,22,0,15);
+        bodyParams.weight=1f;
+        sheet.addView(scroller,bodyParams);
+        TextView hint=textView(turn?"授权仅在当前轮次有效。":sessionWrite?"在本次会话中允许写入此目录。":"授权仅对本次操作有效。",14,cTx2,false);
+        sheet.addView(hint,llpMargin(MATCH,WRAP,0,0,0,20));
+        LinearLayout controls=stack(false);
+        TextView refuse=approvalButton("拒绝",dark?0xff343a50:0xffeff1f8,cTx);
+        TextView allowOnce=approvalButton(turn?"允许本轮":sessionWrite?"允许本会话":"允许一次",0xff564ade,Color.WHITE);
+        controls.addView(refuse,new LinearLayout.LayoutParams(0,WRAP,1f));
+        controls.addView(new Space(this),llp(dp(12),1));
+        controls.addView(allowOnce,new LinearLayout.LayoutParams(0,WRAP,1.42f));
+        sheet.addView(controls);
+        overlay.addView(sheet,flp(Math.min(dp(580),getResources().getDisplayMetrics().widthPixels),WRAP,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
+        dialog.setContentView(overlay);
+        Window window=dialog.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        dialog.setOnCancelListener(d->{
+            if(approvalDialog==dialog){
+                deferredRequests.add(id);
+                shownApproval="";approvalDialog=null;
+                ui.post(this::promptApproval);
+                if(demoMode)demoStage.setText("等待确认  ·  点此继续");
+                else toast("可在「设置 → 等待确认」继续处理");
+            }
+        });
+        View.OnClickListener choose=v->{
+            if(approvalDialog!=dialog || !pendingApprovals.containsKey(id))return;
+            boolean allow=v==allowOnce;
+            if(demoMode){resolveRequest(id);stage(allow?(files?"修改文件":"执行命令"):"已拒绝");if(allow)ui.postDelayed(()->stage("已完成"),900);return;}
+            refuse.setEnabled(false);allowOnce.setEnabled(false);later.setEnabled(false);
+            dialog.setCancelable(false);
+            hint.setText("正在同步到电脑…");
+            JSONObject body=new JSONObject();
+            try{body.put("id",id).put("allow",allow);}catch(Exception ignored){}
+            apiPost("/api/approval",body,new JsonCb(){
+                public void onOk(JSONObject j){resolveRequest(id);}
+                public void onErr(String msg){
+                    if(dialog!=approvalDialog)return;
+                    hint.setText("同步失败，正在核对审批状态");hint.setTextColor(cRed);
+                    refuse.setEnabled(true);allowOnce.setEnabled(true);later.setEnabled(true);dialog.setCancelable(true);
+                    refreshApprovals();
+                }
+            });
+        };
+        allowOnce.setOnClickListener(choose);refuse.setOnClickListener(choose);
+        dialog.show();
+        window.setLayout(MATCH,MATCH);
+        SystemBars.apply(window,dark,dark?0xff0b0d17:0xffa9afba,dark?0xff1c1f2c:Color.WHITE);
+        arrive(sheet);
+    }
+    private String sessionTitle(JSONObject req){
+        return value(req,"threadId","当前会话");
+    }
+    private TextView approvalButton(String name,int bg,int fg){
+        TextView button=textView(name,16,fg,true);
+        button.setGravity(Gravity.CENTER);
+        button.setMinHeight(dp(54));button.setPadding(dp(8),dp(11),dp(8),dp(11));
+        button.setBackground(touch(bg,16));button.setFocusable(true);
+        button.setFilterTouchesWhenObscured(true);
+        return button;
+    }
+    private void refreshApprovals(){
+        apiGet("/api/approvals",new JsonCb(){
+            public void onOk(JSONObject data){syncApprovals(data.optJSONArray("approvals"));}
+            public void onErr(String msg){if(!pendingApprovals.isEmpty())toast("审批列表同步失败");}
+        });
+    }
+
     private void showWelcome(String err) {
         applySystemBars();
         root = new FrameLayout(this);
-        root.setBackgroundColor(cBg);
+        root.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+            dark ? new int[]{0xff232344,0xff13141d,0xff121212} : new int[]{0xffe7e7ff,0xfff8faff,0xffffffff}));
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -1061,7 +1331,7 @@ public class MainActivity extends Activity {
         icon.setImageResource(R.mipmap.ic_launcher);
         icon.setLayoutParams(llp(dp(88), dp(88)));
         box.addView(icon);
-        TextView title = textView(appName, 24, cTx, true);
+        TextView title = textView(appName, 30, cTx, true);
         title.setGravity(Gravity.CENTER);
         title.setLayoutParams(llpMargin(WRAP, WRAP, 0, 18, 0, 0));
         box.addView(title);
@@ -1075,18 +1345,18 @@ public class MainActivity extends Activity {
             e.setLayoutParams(llpMargin(WRAP, WRAP, 0, 18, 0, 0));
             box.addView(e);
         }
-        TextView link = textView("粘贴连接码或链接", 16, cBg, true);
+        TextView link = textView("扫码连接电脑", 16, Color.WHITE, true);
         link.setGravity(Gravity.CENTER);
-        link.setBackground(roundBg(cTx, 26, 0));
-        link.setOnClickListener(v -> openPairing(null));
+        link.setBackground(roundBg(0xFF5549DF, 17, 0));
+        link.setOnClickListener(v -> startScan());
         box.addView(link, llpMargin(Math.min(dp(310), getResources().getDisplayMetrics().widthPixels - dp(56)), dp(52), 0, 32, 0, 0));
-        TextView scan = textView("扫码连接电脑", 15, cTx, false);
+        TextView scan = textView("粘贴连接码", 15, cTx, false);
         scan.setGravity(Gravity.CENTER);
-        scan.setBackground(roundBg(cBg, 26, cLine2));
+        scan.setBackground(roundBg(cCard, 17, cLine2));
         scan.setLayoutParams(llpMargin(link.getLayoutParams().width, dp(52), 0, 12, 0, 0));
-        scan.setOnClickListener(v -> startScan());
+        scan.setOnClickListener(v -> openPairing(null));
         box.addView(scan);
-        TextView tip = textView("在电脑上启动新版桥接，获取一次性连接码\n同一网络可直连，跨网可交换回传码", 13, cTx2, false);
+        TextView tip = textView("在电脑上打开 Codex 远程，启动远程服务\n连接码仅可使用一次，10 分钟内有效", 13, cTx2, false);
         tip.setGravity(Gravity.CENTER);
         tip.setLayoutParams(llpMargin(WRAP, WRAP, 0, 18, 0, 0));
         box.addView(tip);
@@ -1095,6 +1365,13 @@ public class MainActivity extends Activity {
         help.setMinHeight(dp(48));
         help.setOnClickListener(v -> PairingActivity.showComputerHelp(this, dark));
         box.addView(help, llp(WRAP, WRAP));
+        TextView demo=textView("体验离线模拟",15,cPurple,true);
+        demo.setGravity(Gravity.CENTER); demo.setOnClickListener(v->practice());
+        box.addView(demo,llp(MATCH,dp(48)));
+        TextView about=textView("关于与许可",13,cTx3,false);
+        about.setGravity(Gravity.CENTER); about.setOnClickListener(v->legal());
+        box.addView(about,llp(MATCH,dp(44)));
+        arrive(box);
         ScrollView welcome = new ScrollView(this);
         welcome.setFillViewport(true);
         box.setGravity(Gravity.CENTER);
@@ -1313,7 +1590,7 @@ public class MainActivity extends Activity {
         dlp.gravity = Gravity.START;
         root.addView(drawer, dlp);
 
-        // 全屏页面（插件/资料库/项目）
+        // 全屏页面（资料库/项目）
         pageBox = new LinearLayout(this);
         pageBox.setOrientation(LinearLayout.VERTICAL);
         pageBox.setClickable(true);
@@ -1464,9 +1741,7 @@ public class MainActivity extends Activity {
             case "library": openLibraryPage(); break;
             case "photo": openLibraryPage(1); break;
             case "folder": openProjectsPage(); break;
-            case "plugin": openPluginsPage(0); break;
-            case "spark": openPluginsPage(1); break;
-            case "filter": openPluginsPage(2); break;
+            case "shield": closeSheet();refreshApprovals();reviewApprovals();break;
             case "archive": showArchived = true; openDrawer(); break;
             case "settings": openSettingsSheet(); break;
         }
@@ -1567,7 +1842,6 @@ public class MainActivity extends Activity {
         });
         drawerShortcuts.addView(makeDrawerRow("library", "资料库", v -> openLibraryPage()));
         drawerShortcuts.addView(makeDrawerRow("folder", "项目", v -> openProjectsPage()));
-        drawerShortcuts.addView(makeDrawerRow("plugin", "插件、技能和 MCP", v -> openPluginsPage()));
         d.addView(drawerShortcuts, llp(MATCH, WRAP));
         drawerTabs = stack(false);
         d.addView(drawerTabs, llpMargin(MATCH, WRAP, 0, 8, 0, 6));
@@ -1660,7 +1934,7 @@ public class MainActivity extends Activity {
         if (drawerList == null) return;
         drawerList.removeAllViews();
         tabs(drawerTabs, new String[]{"聊天", "已归档"}, showArchived ? 1 : 0, index -> {
-            showArchived = index == 1; renderDrawerList(); drawerScroll.scrollTo(0, 0);
+            showArchived = index == 1; renderDrawerList(); arrive(drawerList); drawerScroll.scrollTo(0, 0);
         });
         String query = searchThreads.getText().toString().trim().toLowerCase(Locale.ROOT);
         JSONArray rows = showArchived ? archivedArr : threadsArr;
@@ -2882,6 +3156,7 @@ public class MainActivity extends Activity {
         });
         sheetDlg = dialog;
         dialog.show();
+        arrive(panel);
         w.setLayout(MATCH, MATCH);
         SystemBars.apply(w, dark, dark ? 0xFF080808 : 0xFFBDBDBD, cCard);
     }
@@ -2912,9 +3187,9 @@ public class MainActivity extends Activity {
     }
 
     private TextView makePrimary(String label) {
-        TextView b = textView(label, 15.5f, cBg, true);
+        TextView b = textView(label, 15.5f, Color.WHITE, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(touch(cTx, 26));
+        b.setBackground(touch(0xff564ade, 16));
         b.setMinimumHeight(dp(52));
         b.setPadding(0, dp(12), 0, dp(12));
         return b;
@@ -2963,15 +3238,8 @@ public class MainActivity extends Activity {
     private void renderEffortSheet(final boolean quickEffortOnly) {
         editEfforts = effortsFor(editModel);
         int index = java.util.Arrays.asList(editEfforts).indexOf(editEffort);
-        if (index < 0) {
-            String fallback = "medium";
-            for (int i = 0; i < modelsArr.length(); i++) {
-                JSONObject m = modelsArr.optJSONObject(i);
-                if (editModel.equals(value(m, "id", ""))) fallback = value(m, "defaultEffort", fallback);
-            }
-            index = Math.max(0, java.util.Arrays.asList(editEfforts).indexOf(fallback));
-            editEffort = editEfforts[index];
-        }
+        if(index<0)editEffort="";
+        final java.util.List<LinearLayout> choices=new java.util.ArrayList<>();
         LinearLayout card = sheetCard(quickEffortOnly ? "思考强度" : "模型与思考强度");
         if (!quickEffortOnly) {
             for (int i = 0; i < modelsArr.length(); i++) {
@@ -2984,9 +3252,33 @@ public class MainActivity extends Activity {
                 row.setBackground(touch(selected ? cCard2 : 0, 16));
                 row.setSelected(selected);
                 row.setPadding(dp(14), dp(8), dp(14), dp(8));
-                row.addView(single(value(m, "displayName", id), 16, cTx, selected), grow());
-                if (selected) row.addView(new Glyph(this, "check", cTx, 23), llp(dp(26), dp(26)));
-                row.setOnClickListener(v -> { if (!selected) { editModel = id; renderEffortSheet(false); } });
+                row.setTag(id);
+                choices.add(row);
+                row.addView(textView(value(m,"displayName",id).replace("__via__"," · "),16,selected?cPurple:cTx,false), grow());
+                Glyph tick=new Glyph(this,"check",cPurple,23);
+                tick.setVisibility(selected?View.VISIBLE:View.INVISIBLE);
+                row.addView(tick,llp(dp(26),dp(26)));
+                row.setOnClickListener(v->{
+                    if(id.equals(editModel))return;
+                    editModel=id;
+                    for(LinearLayout candidate:choices){
+                        boolean active=id.equals(candidate.getTag());
+                        candidate.setBackground(touch(active?cCard2:0,16));
+                        candidate.setSelected(active);
+                        ((TextView)candidate.getChildAt(0)).setTextColor(active?cPurple:cTx);
+                        candidate.getChildAt(1).setVisibility(active?View.VISIBLE:View.INVISIBLE);
+                    }
+                    String keep=editEffort;
+                    editEfforts=effortsFor(id);
+                    int level=java.util.Arrays.asList(editEfforts).indexOf(keep);
+                    editSeek.setMax(editEfforts.length-1);
+                    editSeek.setEnabled(true);
+                    editSeek.setProgress(Math.max(0,level));
+                    editEffort=level<0?"":keep;
+                    syncEditEffortUi();
+                    editEffortName.setAlpha(.5f);
+                    editEffortName.animate().alpha(1f).setDuration(140).start();
+                });
                 card.addView(row, llpMargin(MATCH, WRAP, 0, 0, 0, 3));
             }
         }
@@ -3000,9 +3292,9 @@ public class MainActivity extends Activity {
         editSeek = new SeekBar(this);
         editSeek.setMax(editEfforts.length - 1);
         editSeek.setEnabled(editEfforts.length > 1);
-        editSeek.setProgress(index);
-        editSeek.setProgressTintList(ColorStateList.valueOf(cTx));
-        editSeek.setThumbTintList(ColorStateList.valueOf(cTx));
+        editSeek.setProgress(Math.max(0,index));
+        editSeek.setProgressTintList(ColorStateList.valueOf(cPurple));
+        editSeek.setThumbTintList(ColorStateList.valueOf(cPurple));
         editSeek.setProgressBackgroundTintList(ColorStateList.valueOf(cLine2));
         row.addView(editSeek, new LinearLayout.LayoutParams(0, dp(48), 1f));
         editPlus = action("add", "提高思考强度", v -> editSeek.setProgress(editSeek.getProgress() + 1));
@@ -3017,10 +3309,12 @@ public class MainActivity extends Activity {
                 editEffort = editEfforts[progress]; syncEditEffortUi();
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {editEffort=editEfforts[seekBar.getProgress()];syncEditEffortUi();}
         });
-        addHint(card, "保存后同步到电脑，从下一条消息生效。");
-        TextView save = makePrimary("同步并完成");
+        editEffortHint.setMinLines(2);
+        editEffortHint.setOnClickListener(v->{if(editEffort.isEmpty()){editEffort=editEfforts[0];syncEditEffortUi();}});
+        addHint(card, demoMode?"仅在本次离线体验生效。":"保存后同步到电脑，从下一条消息生效。");
+        TextView save = makePrimary(demoMode?"完成":"同步并完成");
         save.setOnClickListener(this::saveModelSettings);
         card.addView(save, llp(MATCH, WRAP));
         showSheetCard(card);
@@ -3029,6 +3323,10 @@ public class MainActivity extends Activity {
         int i = editSeek.getProgress();
         editEffortName.setText(modelShort(editModel) + " · " + effortLabel(editEffort));
         editEffortHint.setText(EFFORT_HINT.getOrDefault(editEffort, "由所选模型提供"));
+        if(editEffort.isEmpty()){
+            editEffortName.setText("请选择思考强度");
+            editEffortHint.setText("此模型不支持原档位。拖动滑块，或点此选择「"+effortLabel(editEfforts[0])+"」。");
+        }
         editSeek.setContentDescription("思考强度 " + effortLabel(editEffort) + "，第 " + (i+1) + " 档，共 " + editEfforts.length + " 档");
         editMinus.setEnabled(i > 0); editMinus.setAlpha(i > 0 ? 1f : .32f);
         editPlus.setEnabled(i < editSeek.getMax()); editPlus.setAlpha(i < editSeek.getMax() ? 1f : .32f);
@@ -3037,6 +3335,8 @@ public class MainActivity extends Activity {
         if (editVersion != selectionVersion || !currentThreadId.equals(editTarget) || isReadOnly() || selecting) {
             closeSheet(); toast("对话已变化，请重新选择"); return;
         }
+        if(editEffort.isEmpty()){toast("请选择思考强度");return;}
+        if(demoMode){model=editModel;effort=editEffort;demoModel.setText(modelShort()+" · "+effortLabel(effort));closeSheet();return;}
         if (!online || !ready) { toast("等待电脑连接后再同步"); return; }
         final int version = editVersion, revision = modelRevision;
         final String target = editTarget, chosenModel = editModel, chosenEffort = editEffort;
@@ -3062,6 +3362,9 @@ public class MainActivity extends Activity {
     // ==================== 设置 / 更多 / 加号 ====================
     private void openSettingsSheet() {
         final LinearLayout card = sheetCard("设置");
+        card.addView(makeSheetRow("spark","等待确认",String.valueOf(pendingApprovals.size()),v->{closeSheet();refreshApprovals();reviewApprovals();}));
+        card.addView(makeSheetRow("folder","关于与许可","",v->legal()));
+        card.addView(makeSheetRow("spark","离线模拟","",v->startActivity(new Intent(this,MainActivity.class).putExtra("practice",true))));
         addSectionLabel(card, "外观");
         LinearLayout seg = new LinearLayout(this);
         seg.setOrientation(LinearLayout.HORIZONTAL);
@@ -3094,7 +3397,6 @@ public class MainActivity extends Activity {
         card.addView(makeSheetRow("folder", "工作区", cwd.isEmpty() ? "选择电脑上的目录" : cwd, v -> editPreferences(true)));
         addSectionLabel(card, "常用功能");
         card.addView(makeSheetRow("spark", "模型与思考强度", modelShort() + " · " + effortLabel(effort), v -> { closeSheet(); openModelSheet(false); }));
-        card.addView(makeSheetRow("plugin", "探索插件与技能", "查看本机 Codex 插件、技能和 MCP", v -> { closeSheet(); openPluginsPage(); }));
         card.addView(makeSheetRow("library", "资料库", "查看历史产物和工作区文件", v -> { closeSheet(); openLibraryPage(); }));
         addSectionLabel(card, "连接");
         card.addView(makeSheetRow("globe", "连接设置", (online && ready ? "已连接 · " : "等待连接 · ") + (connection==null?"局域网直连":connection.label()),v->openConnectionSheet()));
@@ -3173,7 +3475,7 @@ public class MainActivity extends Activity {
         card.addView(info,llp(MATCH,WRAP));
         TextView warning=textView("",13,cTx2,false);warning.setPadding(dp(4),dp(7),dp(4),dp(7));
         card.addView(warning,llp(MATCH,WRAP));
-        if(connection!=null && connection.device.legacy!=null)addHint(card,"旧版局域网配对只支持同一网络。请在电脑运行新版 start.cmd，再从新页面复制一次性连接码。");
+        if(connection!=null && connection.device.legacy!=null)addHint(card,"旧版局域网配对只支持同一网络。请在电脑打开 Codex 远程，再复制一次性连接码。");
         card.addView(makeSheetRow("filter","连接策略",ConnectionManager.NAMES[connectionMode()],v->openRouteModes()));
         card.addView(makeSheetRow("refresh","重新连接","读取当前进度，不重新提交任务",v->{if(connection!=null)connection.reset(true);else toast("离线演示");}));
         addSectionLabel(card,"连接选项");
@@ -3241,13 +3543,13 @@ public class MainActivity extends Activity {
     private void confirmRelay(int mode){
         LinearLayout card=sheetCard("允许通过中继连接？");
         if(relayOrigin().isEmpty()){
-            addHint(card,"当前配对未包含中继地址。先在电脑配对页导入服务器配置，点「生成含中继的连接码」，再用新码配对。");
+            addHint(card,"当前配对未包含中继地址。在电脑的「连接设置」导入中继配置，勾选「加密中继」后重新生成配对码。");
             card.addView(makeSheetRow("link","粘贴连接码或链接","从自己的电脑复制新码",v->openPairing(null)));
         }else{
             TextView url=textView(relayOrigin(),15,cTx,true);url.setPadding(dp(4),dp(8),dp(4),dp(8));card.addView(url);
             addHint(card,legacyRelay()?"旧协议未端到端加密。服务器可读取或记录会话、命令结果、代码和文件。建议升级电脑和中继后重新配对。":"端到端加密 v1。只有手机和电脑能解密中继传输的业务内容。服务器仍能看到网络地址、时间和流量大小。验证失败时不会切换到旧协议。");
             addHint(card,"这与模型 API 中转服务相互独立。开启后可随时关闭。");
-            TextView confirm=makePrimary(legacyRelay()?"接受风险并允许旧中继":"允许使用此中继");confirm.setOnClickListener(v->updateRoute(mode,true));card.addView(confirm,llp(MATCH,WRAP));
+            TextView confirm=makePrimary(legacyRelay()?"请重新配对以使用加密中继":"允许使用此中继");confirm.setEnabled(!legacyRelay());confirm.setOnClickListener(v->updateRoute(mode,true));card.addView(confirm,llp(MATCH,WRAP));
         }
         card.addView(makeSheetRow("back","返回连接设置","保持当前选择",v->openConnectionSheet()));showSheetCard(card);
     }
@@ -3372,7 +3674,6 @@ public class MainActivity extends Activity {
         }));
         card.addView(makeSheetRow("spark", "思考强度", modelShort() + " · " + effortLabel(effort), v -> openModelSheet(true)));
         card.addView(makeSheetRow("idea", "灵感与快捷指令", "", v -> openIdeas()));
-        card.addView(makeSheetRow("plugin", "插件、技能和 MCP", "", v -> { closeSheet(); openPluginsPage(); }));
         card.addView(makeSheetRow("library", "资料库", "", v -> { closeSheet(); openLibraryPage(); }));
         card.addView(makeSheetRow("folder", "项目", baseName(cwd), v -> { closeSheet(); openProjectsPage(); }));
         showSheetCard(card);
@@ -3493,7 +3794,7 @@ public class MainActivity extends Activity {
         if (owner == draft()) renderAttachments();
     }
 
-    // ==================== 全屏页面：插件 / 资料库 / 项目 ====================
+    // ==================== 全屏页面：资料库 / 项目 ====================
     private LinearLayout pageFilters;
     private ScrollView pageScroll;
     private void showPage(String title, String loadingText) {
@@ -3503,6 +3804,7 @@ public class MainActivity extends Activity {
         mainCol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         pageBox.removeAllViews();
         pageBox.setVisibility(View.VISIBLE);
+        arrive(pageBox);
         pageBox.setFocusableInTouchMode(true);
         pageBox.requestFocus();
         LinearLayout header = stack(false);
@@ -3559,8 +3861,6 @@ public class MainActivity extends Activity {
         tv.setPadding(0, dp(4), 0, 0);
         parent.addView(tv, llp(MATCH, WRAP));
     }
-    private void openPluginsPage() { openPluginsPage(0); }
-    private void openPluginsPage(int category) { new Catalog(false, category).open(false); }
     private void openLibraryPage() { openLibraryPage(0); }
     private void openLibraryPage(int category) { new Catalog(true, category).open(false); }
 
@@ -3574,19 +3874,19 @@ public class MainActivity extends Activity {
         JSONObject data;
         Catalog(boolean files, int category) {
             this.files = files; this.category = category;
-            categories = files ? new String[]{"全部", "图片", "文档", "产物"} : new String[]{"插件", "技能", "MCP"};
+            categories = new String[]{"全部","图片","文档","产物"};
         }
         void open(boolean reload) {
-            showPage(files ? "资料库" : "插件与技能", files ? "正在整理文件…" : "正在读取电脑上的工具…");
+            showPage("资料库","正在整理文件…");
             tag = pageVersion; list = currentPageBody();
             LinearLayout head = (LinearLayout) pageBox.getChildAt(0);
             head.removeViewAt(head.getChildCount()-1);
             head.addView(action("refresh", "刷新列表", v -> new Catalog(files, category).open(true)));
-            query = searchBox(pageFilters, files ? "搜索文件名或路径" : "搜索工具或说明", this::render);
+            query = searchBox(pageFilters, "搜索文件名或路径", this::render);
             filters = stack(false);
             pageFilters.addView(filters, llpMargin(MATCH, WRAP, 2, 2, 2, 6));
             updateTabs();
-            apiGet((files ? "/api/library" : "/api/plugins") + (reload ? "?refresh=1" : ""), this);
+            apiGet("/api/library" + (reload ? "?refresh=1" : ""), this);
         }
         void updateTabs() {
             tabs(filters, categories, category, index -> {
@@ -3610,7 +3910,7 @@ public class MainActivity extends Activity {
             list.removeAllViews();
             pageScroll.scrollTo(0, 0);
             String keyword = query.getText().toString().trim().toLowerCase(Locale.ROOT);
-            String key = files ? "items" : new String[]{"plugins", "skills", "mcp"}[category];
+            String key = "items";
             JSONArray items = data.optJSONArray(key);
             List<JSONObject> result = new ArrayList<>();
             for (int i=0; items != null && i<items.length(); ++i) {
@@ -3621,89 +3921,19 @@ public class MainActivity extends Activity {
                     if (category == 2 && !item.optBoolean("isText") && !isTextFile(name) && !name.toLowerCase(Locale.ROOT).matches(".*\\.(pdf|docx?|xlsx?|pptx?|odt|rtf)")) continue;
                     if (category == 3 && !"artifact".equals(item.optString("source"))) continue;
                 }
-                String match = value(item, "name", "") + " " + (files ? value(item, "rel", "") : toolName(item) + " " + toolDescription(item) + " " + value(item, "pluginId", "") + " " + value(item, "tools", ""));
+                String match = value(item, "name", "") + " " + value(item,"rel","");
                 if (match.toLowerCase(Locale.ROOT).contains(keyword)) result.add(item);
             }
-            if (!files && category == 0) java.util.Collections.sort(result, (a,b) -> Boolean.compare(b.optBoolean("enabled"),a.optBoolean("enabled")));
+
             if (result.isEmpty()) {
-                addEmptyHint(list, files ? "library" : "plugin", keyword.isEmpty() ? "暂无" + categories[category] + (files && category == 0 ? "文件" : "") : "未找到相关结果", keyword.isEmpty() ? "" : "换个关键词或分类试试");
+                addEmptyHint(list, "library", keyword.isEmpty() ? "暂无" + categories[category] + (files && category == 0 ? "文件" : "") : "未找到相关结果", keyword.isEmpty() ? "" : "换个关键词或分类试试");
                 return;
             }
             addPageSection(list, (files && category == 0 ? "最近文件" : categories[category]) + " · " + result.size());
             for (JSONObject item : result) {
-                if (files) addFileEntry(list, item); else addTool(list, item, category);
+                addFileEntry(list,item);
             }
         }
-    }
-    private String toolName(JSONObject obj) { return value(obj, "displayName", value(obj, "name", value(obj, "id", "工具"))); }
-    private String toolDescription(JSONObject obj) {
-        return value(obj, "shortDescription", value(obj, "description", value(obj, "longDescription", "")));
-    }
-    private String toolInfo(JSONObject item, int type) {
-        if (type == 2) {
-            JSONArray tools = item.optJSONArray("tools");
-            int count = item.optInt("toolCount", tools == null ? 0 : tools.length());
-            return value(item, "pluginId", "本机服务") + " · " + count + " 个工具";
-        }
-        String desc = toolDescription(item);
-        if (!desc.isEmpty()) return desc;
-        return type == 1 ? value(item, "pluginId", "本机技能") : value(item, "developerName", "本机插件");
-    }
-    private void addTool(LinearLayout list, JSONObject item, int type) {
-        LinearLayout row = stack(false);
-        row.setBackground(touch(0, 16));
-        row.setPadding(dp(4), dp(13), dp(4), dp(13));
-        String id = type == 0 ? "plugin" : type == 1 ? "spark" : "filter";
-        Glyph icon = new Glyph(this, id, cTx, 23);
-        icon.setBackground(roundBg(cCard2, 14, 0));
-        row.addView(icon, llp(dp(44), dp(44)));
-        LinearLayout col = stack(true);
-        col.setPadding(dp(13), 0, dp(8), 0);
-        col.addView(single(toolName(item), 16, cTx, true));
-        TextView desc = textView(toolInfo(item, type), 13, cTx3, false);
-        desc.setMaxLines(2); desc.setEllipsize(TextUtils.TruncateAt.END);
-        col.addView(desc, llpMargin(MATCH, WRAP, 0, 3, 0, 0));
-        row.addView(col, grow());
-        if (type != 2 && !item.optBoolean("enabled", true)) row.addView(single("未启用", 12, cTx3, false));
-        else row.addView(new Glyph(this, "right", cTx3, 17), llp(dp(20), dp(20)));
-        row.setOnClickListener(v -> toolDetail(item, type));
-        list.addView(row, llp(MATCH, WRAP));
-    }
-    private void toolDetail(JSONObject item, int type) {
-        String name = toolName(item);
-        LinearLayout card = sheetCard(name);
-        String full = value(item, "longDescription", value(item, "description", toolInfo(item, type)));
-        TextView info = textView(full, 15, cTx2, false);
-        info.setTextIsSelectable(true);
-        info.setLineSpacing(dp(4), 1f);
-        card.addView(info, llp(MATCH, WRAP));
-        boolean enabled = item.optBoolean("enabled", true);
-        if (type == 2) {
-            JSONArray tools = item.optJSONArray("tools");
-            if (tools != null && tools.length() > 0) addSectionLabel(card, "可用工具");
-            for (int i = 0; tools != null && i<tools.length(); ++i) {
-                JSONObject tool = tools.optJSONObject(i);
-                String label = value(tool, "name", tool == null ? tools.optString(i, "") : "");
-                if (label.isEmpty()) continue;
-                card.addView(textView(label, 14, cTx, true), llpMargin(MATCH, WRAP, 0, 10, 0, 0));
-                addSmall(card, value(tool, "description", ""));
-            }
-            if (tools != null && item.optInt("toolCount") > tools.length()) addSmall(card, "电脑端仅返回前 " + tools.length() + " 项");
-            enabled = "ready".equals(value(item, "status", "ready")) && tools != null && tools.length() > 0;
-        } else {
-            String source = type == 0 ? value(item, "developerName", "本机插件") : value(item, "pluginId", "本机技能");
-            addSmall(card, source + (enabled ? " · 已启用" : " · 未启用"));
-        }
-        if (enabled && !isReadOnly()) {
-            addHint(card, "将使用请求放入草稿，你可以编辑后再发送。");
-            TextView use = makePrimary("加入草稿");
-            use.setOnClickListener(v -> {
-                closePage();
-                insertPrompt("请使用" + (type == 0 ? "插件 " : type == 1 ? "技能 " : " MCP 服务 ") + value(item, "name", name) + " 帮我");
-            });
-            card.addView(use, llp(MATCH, WRAP));
-        }
-        showSheetCard(card);
     }
     private boolean isTextFile(String name) {
         return name.toLowerCase(Locale.ROOT).matches(".*\\.(txt|md|markdown|json|csv|tsv|log|xml|html?|css|js|jsx|ts|tsx|py|java|kt|sql|yaml|yml|toml|ini|sh|ps1|go|rs|c|cpp|h)");

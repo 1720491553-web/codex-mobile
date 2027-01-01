@@ -68,6 +68,17 @@ final class Glyph extends View {
         pen.setStrokeWidth(1.8f);
         pen.setColor(tint);
         switch (icon) {
+            case "shield":
+                path.rewind();path.moveTo(12,2);path.lineTo(20.6f,5.3f);path.lineTo(20.6f,11.1f);
+                path.quadTo(20.2f,18.3f,12,22);path.quadTo(3.8f,18.3f,3.4f,11.1f);
+                path.lineTo(3.4f,5.3f);path.close();c.drawPath(path,pen);
+                line(c,8.5f,11.6f,11,14.2f,15.8f,9.3f);break;
+            case "fileEdit":
+                line(c,11,21,4,21,4,3,14,3,19,8,19,10); line(c,13,3,13,9,19,9);
+                line(c,13,18,19,12,22,15,16,21,12,22,13,18);break;
+            case "terminal":
+                c.drawRoundRect(2,4,22,20,3,3,pen);
+                line(c,6,9,9,12,6,15);line(c,12,15,17,15);break;
             case "menu": line(c,3,8,21,8); line(c,3,16,15,16); break;
             case "more": for (int x = 5; x < 22; x+=7) dot(c,x,12,1.55f); break;
             case "add": line(c,4,12,20,12); line(c,12,4,12,20); break;

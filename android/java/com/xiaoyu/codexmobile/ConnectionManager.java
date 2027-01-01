@@ -57,7 +57,7 @@ final class ConnectionManager implements AutoCloseable {
         watcher.scheduleWithFixedDelay(this::heartbeat,30,30,TimeUnit.SECONDS);
     }
     boolean automatic(){return prefs.getBoolean("autoReconnect",true);}
-    boolean relayAllowed(){return device.legacy==null && !device.relay.isEmpty() && prefs.getBoolean("relayAllowed",false);}
+    boolean relayAllowed(){return device.legacy==null && !device.legacyRelay && !device.relay.isEmpty() && prefs.getBoolean("relayAllowed",false);}
     boolean stun(){return prefs.getBoolean("stunAllowed",device.stun);}
     int timeout(){return Math.min(30,Math.max(4,prefs.getInt("p2pTimeout",8)));}
     int mode(){String choice=prefs.getString("mode","auto");for(int i=1;i<MODES.length;i++)if(MODES[i].equals(choice))return i;return 0;}
@@ -151,7 +151,7 @@ final class ConnectionManager implements AutoCloseable {
             if(net.network==null)throw failure("网络不可用，请检查 Wi-Fi 或移动数据");
             boolean legacy=device.legacy!=null;
             boolean canLan=net.lanPossible && choice!=3 && (!legacy||choice!=2);
-            if(legacy && device.lan.isEmpty())throw failure("旧版跨网已停用。请在电脑运行新版 start.cmd，再扫码或粘贴新码。");
+            if(legacy && device.lan.isEmpty())throw failure("旧版跨网已停用。请在电脑打开 Codex 远程，再扫码或粘贴新码。");
             if(choice==3 && !relayAllowed())throw failure("请先确认并允许 HTTPS 中继");
             if(legacy && choice==2)throw failure("旧配对不支持 WebRTC，请更新电脑端并重新配对");
             if(legacy && canLan){
