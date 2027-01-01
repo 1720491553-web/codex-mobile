@@ -1,6 +1,11 @@
 name: Codex 远程 · 原生构建与发布
 on:
   workflow_dispatch:
+    inputs:
+      verify_tag:
+        description: 只核验已发布的 Android 安装包，留空则构建所有平台
+        required: false
+        type: string
   pull_request:
   push:
     branches: [main, native-desktop]
@@ -11,6 +16,7 @@ permissions:
   contents: read
 jobs:
   desktop:
+    if: ${{ !inputs.verify_tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +79,8 @@ jobs:
             dist/*.AppImage
   android:
     runs-on: ubuntu-latest
+    outputs:
+      signed_in_ci: ${{ steps.build.outputs.signed_in_ci }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,11 +90,43 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+        if: ${{ !inputs.verify_tag }}
         with:
           gradle-version: "8.9"
       - name: 使用 GitHub 托管环境的 Android SDK
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0"'
+      - name: 核验已发布的本机签名 APK
+        id: existing
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.verify_tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.verify_tag || github.ref_name }}
+          ALLOW_CLOUD: ${{ !inputs.verify_tag && secrets.ANDROID_KEYSTORE_B64 != '' }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          apk="CodexRemote-${TAG#v}-Android.apk"
+          if ! gh release view "$TAG" --json isDraft --jq '.isDraft' | grep -qx false; then
+            if [[ "$ALLOW_CLOUD" == true ]]; then exit 0; fi
+            echo '未找到公开版本，请先上传本机正式签名包或配置云端签名。'
+            exit 1
+          fi
+          gh release download "$TAG" --pattern "$apk" --dir "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > signature.txt
+          grep -Fx 'Number of signers: 1' signature.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 6840d6d5fbf868292d812c756d5852276aa32b6b25dba4fbb0145ab4702700a1' signature.txt
+          grep -E '^Verified using v2 .*true$' signature.txt
+          grep -E '^Verified using v3 .*true$' signature.txt
+          "$tools/aapt" dump badging "$apk" > manifest.txt
+          head -1 manifest.txt | grep -F "package: name='com.xiaoyu.codexmobile' " | grep -F "versionName='${TAG#v}'"
+          "$tools/zipalign" -c 4 "$apk"
+          sha256sum "$apk"
+          echo 'verified=true' >> "$GITHUB_OUTPUT"
       - name: 构建 APK 和 AAB
+        id: build
+        if: steps.existing.outputs.verified != 'true'
         env:
           KEY_B64: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.ANDROID_KEYSTORE_B64 || '' }}
           ANDROID_STORE_PASSWORD: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.ANDROID_STORE_PASSWORD || '' }}
@@ -94,7 +134,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.ANDROID_KEY_PASSWORD || '' }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
-            test -n "$KEY_B64" || { echo '发布需要配置正式 Android 签名'; exit 1; }
+            test -n "$KEY_B64" || { echo '缺少正式 Android 签名'; exit 1; }
             export ANDROID_SIGN_FILE="$RUNNER_TEMP/signing.jks"
             trap 'rm -f "$ANDROID_SIGN_FILE"' EXIT
             printf '%s' "$KEY_B64" | base64 -d > "$ANDROID_SIGN_FILE"
@@ -106,13 +146,16 @@ jobs:
           if [[ -n "${ANDROID_SIGN_FILE:-}" ]]; then
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify 'packages/Codex 远程-Android.apk'
             jarsigner -verify 'packages/Codex 远程-Android.aab'
+            echo 'signed_in_ci=true' >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/upload-artifact@v4
+        if: steps.existing.outputs.verified != 'true'
         with:
           name: native-Android
           path: packages/*
           if-no-files-found: error
   ios:
+    if: ${{ !inputs.verify_tag }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,7 +171,7 @@ jobs:
 
   release:
     needs: [desktop, android, ios]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.android.outputs.signed_in_ci == 'true'
     permissions:
       contents: write
     runs-on: ubuntu-latest
