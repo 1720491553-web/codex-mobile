@@ -77,15 +77,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: 使用 GitHub 托管环境的 Android SDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0"'
       - name: 构建 APK 和 AAB
         env:
           KEY_B64: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.ANDROID_KEYSTORE_B64 || '' }}
