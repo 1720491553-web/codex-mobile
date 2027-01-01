@@ -1,0 +1,43 @@
+name: CodexRemote
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  CodexRemote:
+    platform: iOS
+    type: application
+    sources:
+      - Remote.swift
+      - Transport.swift
+      - path: ../LICENSE
+        buildPhase: resources
+      - path: ../licenses/v1.8.0-MIT.txt
+        buildPhase: resources
+      - path: ../codex-cloud.png
+        buildPhase: resources
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_BUNDLE_IDENTIFIER: com.xiaoyu.codexremote
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: 20
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: Codex 远程
+        CFBundleShortVersionString: "2.0.0"
+        CFBundleVersion: "20"
+        NSCameraUsageDescription: 扫描电脑上的一次性配对码
+        NSLocalNetworkUsageDescription: 在可信局域网内连接已配对电脑
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+schemes:
+  CodexRemote:
+    build:
+      targets:
+        CodexRemote: all
