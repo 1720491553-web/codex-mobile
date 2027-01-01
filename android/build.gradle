@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+android {
+    namespace 'com.xiaoyu.codexmobile'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.xiaoyu.codexmobile'
+        minSdk 26
+        targetSdk 34
+        versionCode 20
+        versionName '2.0.0'
+    }
+    sourceSets.main {
+        manifest.srcFile 'AndroidManifest.xml'
+        java.srcDirs = ['java']
+        res.srcDirs = ['res']
+        assets.srcDirs = ["$buildDir/nativeAssets"]
+    }
+    packaging { jniLibs.useLegacyPackaging = true }
+    if (System.getenv('ANDROID_SIGN_FILE')) {
+        signingConfigs {
+            distribution {
+                storeFile file(System.getenv('ANDROID_SIGN_FILE'))
+                storePassword System.getenv('ANDROID_STORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+        buildTypes.release.signingConfig signingConfigs.distribution
+    }
+}
+tasks.register('copyNotices', Copy) {
+    from '..'
+    include 'LICENSE','licenses/v1.8.0-MIT.txt','licenses/Apache-2.0.txt','licenses/webrtc-sdk-MIT.txt','licenses/WebRTC-notices.txt'
+    eachFile { it.relativePath = new RelativePath(true, 'licenses', it.name) }
+    includeEmptyDirs = false
+    into "$buildDir/nativeAssets"
+}
+preBuild.dependsOn copyNotices
+dependencies {
+    implementation 'com.google.zxing:core:3.5.3'
+    implementation 'io.github.webrtc-sdk:android-prefixed-stripped:150.7871.10'
+}
