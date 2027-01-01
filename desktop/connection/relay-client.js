@@ -28,10 +28,10 @@ class RelayClient {
     catch {this.state='invalid';}
   }
   start(raw,remember=false,restoring=false,legacy=false){
-    if(legacy && (remember || restoring)) fail('旧中继未端到端加密，仅可临时连接');
+    if(legacy) fail('旧中继未端到端加密，请升级中继服务');
     const config=parseConfig(raw,this.testOrigin);
     let WebSocket;
-    try { WebSocket=require('ws'); } catch {fail('电脑缺少中继组件，请完整解压新版 Skill',503);}
+    try { WebSocket=require('ws'); } catch {fail('电脑缺少中继组件，请重新安装 Codex 远程或 Codex 工作台',503);}
     if (!restoring) {
       if (remember) writeAtomic(this.file,JSON.stringify(config));
       else if (fs.existsSync(this.file)) fs.unlinkSync(this.file);

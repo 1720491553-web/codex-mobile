@@ -100,7 +100,7 @@ class HostPeer {
   }
   async create() {
     let rtc;
-    try { rtc = require('node-datachannel'); } catch { fail('电脑缺少 WebRTC 组件，请完整解压新版 Skill', 503); }
+    try { rtc = require('node-datachannel'); } catch { fail('电脑缺少 WebRTC 组件，请重新安装 Codex 远程或 Codex 工作台', 503); }
     const cfg = { iceServers: this.ticket.offer.stun, enableIceTcp: false, maxMessageSize: 65536 };
     const pc = this.pc = new rtc.PeerConnection(label, cfg);
     const collected = new Promise(resolve => {
