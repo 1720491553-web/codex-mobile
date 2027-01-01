@@ -11,7 +11,7 @@
 		X-Frame-Options DENY
 		-Server
 	}
-	@allowed path /healthz /api/* /relay/host /relay/host/e2e/v1 /relay/e2e/v1 /relay/e2e/v1/session /relay/stream/*
+	@allowed path /healthz /relay/host/e2e/v1 /relay/e2e/v1 /relay/e2e/v1/session /relay/stream/*
 	handle @allowed {
 		# Unknown-length ciphertext streams flush immediately. Keep client disconnect propagation.
 		reverse_proxy codex-remote-relay:8080

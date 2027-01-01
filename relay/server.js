@@ -4,7 +4,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { WebSocketServer } = require('ws');
-const { E2E, FRAME, MAX_STREAMS, phoneGate, matches, allowed, send, move, writeTo } = require('../shared/relay-protocol');
+const { E2E, FRAME, MAX_STREAMS, phoneGate, matches, send, move, writeTo } = require('../shared/relay-protocol');
 function createRelay(secret) {
   if (!/^[a-f0-9]{64}$/.test(secret)) throw new Error('Missing local relay configuration');
   const gate = phoneGate(secret), streams = new Map();
@@ -33,10 +33,7 @@ function createRelay(secret) {
       if (session ? (req.method!=='GET' || length!==0) : (req.method!=='POST' || req.headers['content-type']!==E2E.type ||
           !Number.isSafeInteger(length) || length<E2E.minWire || length>E2E.maxWire)) return reply(res,400);
       start={e2e:E2E.version,length};
-    } else {
-      start={method:req.method,path:req.url,proof:req.headers['x-codex-device']||'',length};
-      if (!allowed(start)) return reply(res,400);
-    }
+    } else return reply(res,426);
     if (!control || control.readyState !== 1) return reply(res,503);
     if (sealed!==!!control.epoch) return reply(res,426);
     if (session) {
@@ -51,7 +48,7 @@ function createRelay(secret) {
   });
   function open(ws,x) {
     x.ws=ws; clearTimeout(x.timer); x.timer=setTimeout(()=>stop(x,504),100000).unref();
-    const {res}=x; let remaining=-1;
+    const {res}=x;
     ws.on('error',()=>stop(x)); ws.on('close',()=>stop(x));
     ws.on('message',(data,binary)=>{
       try {
@@ -69,21 +66,6 @@ function createRelay(secret) {
           }
           return writeTo(res,ws,data);
         }
-        if (!res.headersSent) {
-          if (binary || data.length>1024) return stop(x);
-          const {status,type,length}=JSON.parse(data.toString());
-          if (!Number.isInteger(status)||status<200||status>599||!Number.isSafeInteger(length)||length< -1||typeof type!=='string') return stop(x);
-          remaining=length; clearTimeout(x.timer);
-          const headers={'content-type':type,'cache-control':'no-store, no-transform','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; frame-ancestors 'none'",'x-accel-buffering':'no'};
-          if (length>=0) headers['content-length']=String(length);
-          res.writeHead(status,headers); res.flushHeaders(); return;
-        }
-        if (binary) {
-          if(remaining>=0 && (remaining-=data.length)<0) return stop(x);
-          writeTo(res,ws,data); return;
-        }
-        if (data.toString()!=='end' || remaining>0) return stop(x);
-        res.end(); stop(x,0);
       } catch { stop(x); }
     });
     send(ws,JSON.stringify(x.start)).then(()=>move(x.req,ws,x.start.length)).catch(()=>stop(x));
@@ -94,7 +76,7 @@ function createRelay(secret) {
     ws.on('pong',()=>{alive=true;}); ws.on('error',()=>ws.terminate());
     ws.on('message',()=>ws.terminate());
     ws.on('close',()=>{ clearInterval(ping); if(control===ws){control=null;for(const x of streams.values())stop(x);} });
-    send(ws,ws.epoch ? E2E.ready : 'ready').catch(()=>ws.terminate());
+    send(ws,E2E.ready).catch(()=>ws.terminate());
   }
   server.on('upgrade',(req,socket,head)=>{
     socket.on('error',()=>socket.destroy());
@@ -105,8 +87,6 @@ function createRelay(secret) {
       if (typeof epoch!=='string' || !/^[0-9a-f]{64}$/.test(epoch)) return deny();
       return wss.handleUpgrade(req,socket,head,ws=>{ws.epoch=Buffer.from(epoch,'hex');attach(ws);});
     }
-    // Only a deliberate, session-local opt-in on the PC enables the old plaintext API.
-    if (req.url==='/relay/host' && !control && req.headers['x-codex-mode']==='legacy') return wss.handleUpgrade(req,socket,head,attach);
     const id=/^\/relay\/stream\/([a-f0-9]{32})$/.exec(req.url)?.[1]; const x=streams.get(id);
     if (!x || x.ws || !control) return deny();
     wss.handleUpgrade(req,socket,head,ws=>open(ws,x));

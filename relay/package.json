@@ -1,6 +1,6 @@
 {
   "name": "codex-remote-relay",
-  "version": "1.10.0",
+  "version": "2.0.0",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "dependencies": { "ws": "8.23.4" }
