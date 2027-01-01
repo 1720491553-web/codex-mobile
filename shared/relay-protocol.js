@@ -15,9 +15,13 @@ function allowed({ method, path, proof, length }) {
   if (typeof path !== 'string' || path.length > 8192 || !/^\/api\/[a-zA-Z0-9_/-]+(?:\?[^\s#\\]*)?$/.test(path)) return false;
   const u = new URL(path, 'http://localhost');
   if (u.searchParams.has('t') || !Number.isInteger(length) || length < 0 || length > LIMIT) return false;
+  if ((method === 'GET' && u.pathname === '/api/approvals' && length === 0) ||
+      (method === 'POST' && u.pathname === '/api/approval' && length > 0 && length <= 4096)) {
+    return typeof proof === 'string' && new RegExp('^[a-f0-9]{16}[.][0-9]{13}[.][a-f0-9]{32}[.][a-f0-9]{64}[.][a-f0-9]{64}$').test(proof);
+  }
   if (method === 'GET' && length === 0) {
     if (u.pathname === '/api/connect/probe') return true;
-    if (!/^\/api\/(?:connection|state|threads|events|plugins|plugin-asset|library(?:\/file)?|preview|media|download|tasks\/[a-zA-Z0-9_-]{16,96}\/(?:status|events))$/.test(u.pathname)) return false;
+    if (!/^\/api\/(?:connection|state|threads|events|library(?:\/file)?|preview|media|download|tasks\/[a-zA-Z0-9_-]{16,96}\/(?:status|events))$/.test(u.pathname)) return false;
   } else if (method === 'POST') {
     if (u.pathname === '/api/connect/claim') return length > 0 && length <= 4096;
     if (!/^\/api\/(?:connect\/(?:offer|answer)|archive|send|stop|new|switch|rename|upload|settings)$/.test(u.pathname)) return false;
