@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codex-native-remote"
+version = "2.0.0"
+description = "Codex 远程原生桌面程序"
+requires-python = ">=3.11"
+license = "LicenseRef-MITNC-1.0"
+authors = [{name="1720491553-web"}]
+dependencies = ["codex-native-core>=4.0.0,<5"]
+
+[project.scripts]
+codex-remote-desktop = "codex_remote.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+codex_remote = ["assets/*"]
