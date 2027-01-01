@@ -40,11 +40,20 @@ struct Scanner: UIViewControllerRepresentable {
 }
 struct RemoteView: View {
     @AppStorage("seenNotice") private var seen=false
-    @State private var code="",draft="",status="",problem="",model="",effort="",target=""
-    @State private var demo=false,relay=false,sending=false
+    @State private var code = ""
+    @State private var draft = ""
+    @State private var status = ""
+    @State private var problem = ""
+    @State private var model = ""
+    @State private var effort = ""
+    @State private var target = ""
+    @State private var demo = false
+    @State private var relay = false
+    @State private var sending = false
     @State private var page:Page?
     @State private var device:Device?
-    @State private var state:JSON=[:],thread:JSON=[:]
+    @State private var state: JSON = [:]
+    @State private var thread: JSON = [:]
     @State private var revision=0
     @State private var reviewing=""
     @Environment(\.scenePhase) private var phase
