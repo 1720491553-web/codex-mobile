@@ -59,3 +59,15 @@ Thumbs.db
 **/relay-client.json*
 **/relay-config.json*
 **/relay-data/
+
+native/build/
+*.egg-info/
+*.pyc
+DerivedData/
+
+
+dependencies/
+android/.gradle/
+android/local.properties
+ios/Generated/
+ios/*.xcodeproj/

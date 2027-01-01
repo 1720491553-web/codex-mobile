@@ -6,3 +6,5 @@
 *.jar binary
 *.apk binary
 *.zip binary
+# Retain upstream spacing in license notices.
+licenses/node-v24.24.0.txt -whitespace

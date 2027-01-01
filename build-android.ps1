@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1+ / PowerShell 7. Keep signing material outside source control.
+﻿# Windows PowerShell 5.1+ / PowerShell 7. Keep signing material outside source control.
 [CmdletBinding()]
 param(
     [string]$Jdk = $env:JAVA_HOME,
@@ -118,7 +118,7 @@ try {
     if ($Abi -ne 'universal') { $suffix += '-' + $Abi }
     if ($TestPackage) { $suffix += '-qa' }
     $outDir = if ($TestPackage -or $Unsigned) { $buildRoot } else { $root }
-    $target = Join-Path $outDir "CodexRemote-v$release$suffix.apk"
+    $target = Join-Path $outDir "Codex 远程-v$release$suffix.apk"
     Copy-Item -LiteralPath $apk -Destination $target -Force
     Write-Output $info
     Write-Output $target

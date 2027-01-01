@@ -217,7 +217,7 @@ function pubThread(t) {
     tokenUsage: t.tokenUsage, effort: t.effort || state.defaultEffort, model: t.model || state.defaultModel,
     items: t.items, ...artifacts.snapshot(t) };
 }
-function pubState() { return { ...settingsPayload(), ...threadListsPayload() }; }
+function pubState() { return { ...settingsPayload(), ...threadListsPayload(), approvals: approvalList() }; }
 function activeCwd() { return cleanThreadCwd(T.get(state.currentThreadId)?.cwd || index.map[state.currentThreadId]?.cwd || state.cwd); }
 
 // ---------------- 文件快照（用于识别任务产物） ----------------
@@ -447,8 +447,30 @@ function startLiveWatch(t) {
 
 // ---------------- app-server 管理 ----------------
 let child = null, rpcId = 1, pending = new Map(), appReady = false, modelCache = [], booting = false;
-let pluginCache = { at: 0, plugins: [], skills: [], mcp: [], errors: [], assets: new Map() };
-let pluginLoading = null;
+const approvals = new Map();
+function approvalList() { return [...approvals.values()].map(({timer, rpcId, ...publicEntry}) => publicEntry); }
+function replyServer(id, result) {
+  if (options.reply) options.reply({ jsonrpc:'2.0', id, result });
+  else sendRaw({ jsonrpc:'2.0', id, result });
+}
+function approvalResult(entry, allow) {
+  if(entry.method==='item/permissions/requestApproval') {
+    return {permissions:allow ? entry.permissions : {},scope:'turn'};
+  }
+  return {decision:entry.method.startsWith('item/') ? (allow?'accept':'decline') : (allow?'approved':'denied')};
+}
+function decideApproval(body) {
+  if (typeof body.id !== 'string' || typeof body.allow !== 'boolean') throw problem(400,'审批参数无效');
+  const entry=approvals.get(body.id);
+  if (!entry) throw problem(409,'该审批已处理或过期');
+  approvals.delete(body.id); clearTimeout(entry.timer);
+  const expired=Date.now()>=entry.expiresAt;
+  const allow=body.allow && !expired;
+  replyServer(entry.rpcId,approvalResult(entry,allow));
+  broadcast('approvalResolved',{id:body.id,allow});
+  if(expired && body.allow) throw problem(409,'该审批已过期');
+  return {ok:true};
+}
 let libraryExtras = new Map();
 let libraryCache = { at: 0, items: [] };
 
@@ -481,6 +503,11 @@ function startAppServer() {
   child.on('close', (code, sig) => {
     if (closing || instance !== child) return;
     log('app-server exit', code, sig);
+    for(const entry of approvals.values()){
+      clearTimeout(entry.timer);
+      broadcast('approvalResolved',{id:entry.id,allow:false});
+    }
+    approvals.clear();
     appReady = false; booting = false;
     for (const [, p] of pending) { try { p.rej(new Error('app-server exited')); } catch (e) {} }
     pending.clear();
@@ -506,7 +533,7 @@ async function boot() {
   log('spawning app-server', CODEX);
   const instance = startAppServer();
   try {
-    await rpc('initialize', { clientInfo: { name: 'codex-mobile', version: '1.10.0', title: 'Codex Remote' }, capabilities: {} }, 30000);
+    await rpc('initialize', { clientInfo: { name: 'codex_remote', version: '2.0.0', title: 'Codex 远程' }, capabilities: {} }, 30000);
     sendRaw({ jsonrpc: '2.0', method: 'initialized', params: {} });
     appReady = true; booting = false;
     try {
@@ -530,114 +557,6 @@ async function boot() {
     booting = false;
     if (!closing && child === instance && instance.exitCode === null && instance.pid) instance.kill();
   }
-}
-
-// ---------------- 插件 / 技能 / MCP 目录（只读元数据，不调用模型） ----------------
-function loadPluginData(force) {
-  if (!force && pluginCache.at && Date.now() - pluginCache.at < 60000) return Promise.resolve(pluginCache);
-  if (pluginLoading) return pluginLoading;
-  pluginLoading = (async () => {
-    if (!appReady) throw new Error('桥接服务尚未就绪');
-    const errors = [];
-    const safe = (p, label) => p.catch(e => { errors.push(label + ': ' + String(e.message || e)); return null; });
-    const [pl, sl, mc] = await Promise.all([
-      safe(rpc('plugin/list', { cwds: [state.cwd] }, 30000), 'plugin/list'),
-      safe(rpc('skills/list', { cwds: [state.cwd], forceReload: !!force }, 30000), 'skills/list'),
-      safe(rpc('mcpServerStatus/list', { detail: 'toolsAndAuthOnly' }, 30000), 'mcp/list'),
-    ]);
-    const assets = new Map();
-    const plugins = [];
-    const seen = new Set();
-    for (const mk of ((pl && pl.marketplaces) || [])) {
-      for (const p of (mk.plugins || [])) {
-        if (!p || !p.id || seen.has(p.id)) continue;
-        seen.add(p.id);
-        const itf = p.interface || {};
-        const icon = itf.composerIcon || itf.logo || itf.logoDark || '';
-        const logo = itf.logo || itf.logoDark || itf.composerIcon || '';
-        let hasIcon = false, hasLogo = false;
-        try { if (icon && fs.existsSync(icon)) { assets.set(p.id + '|icon', icon); hasIcon = true; } } catch (e) {}
-        try { if (logo && fs.existsSync(logo)) { assets.set(p.id + '|logo', logo); hasLogo = true; } } catch (e) {}
-        plugins.push({
-          id: p.id,
-          name: p.name || String(p.id).split('@')[0],
-          displayName: itf.displayName || p.name || String(p.id).split('@')[0],
-          shortDescription: itf.shortDescription || '',
-          longDescription: itf.longDescription || itf.shortDescription || '',
-          developerName: itf.developerName || '',
-          category: itf.category || '',
-          capabilities: Array.isArray(itf.capabilities) ? itf.capabilities : [],
-          enabled: !!p.enabled,
-          installed: !!p.installed,
-          version: p.localVersion || p.version || '',
-          brandColor: itf.brandColor || '',
-          defaultPrompt: Array.isArray(itf.defaultPrompt) ? itf.defaultPrompt : [],
-          keywords: Array.isArray(p.keywords) ? p.keywords : [],
-          marketplace: mk.name || '',
-          hasIcon, hasLogo,
-          skillCount: 0,
-        });
-      }
-    }
-    const skills = [];
-    const skillSeen = new Set();
-    let defaultCwd = state.cwd;
-    for (const entry of ((sl && sl.data) || [])) {
-      if (entry && entry.cwd) defaultCwd = entry.cwd;
-      for (const s of (entry.skills || [])) {
-        if (!s || !s.name || skillSeen.has(s.name)) continue;
-        skillSeen.add(s.name);
-        const itf = s.interface || {};
-        const icon = itf.iconSmall || itf.iconLarge || '';
-        if (icon && fs.existsSync(icon)) assets.set('skill:' + s.name + '|icon', icon);
-        skills.push({
-          name: s.name,
-          displayName: itf.displayName || String(s.name).split(':').pop(),
-          description: s.description || '',
-          shortDescription: itf.shortDescription || s.shortDescription || '',
-          enabled: s.enabled !== false,
-          pluginId: s.pluginId || null,
-          scope: s.scope || '',
-          hasIcon: !!(icon && fs.existsSync(icon)),
-          brandColor: itf.brandColor || '',
-        });
-      }
-    }
-    for (const p of plugins) p.skillCount = skills.filter(s => s.pluginId === p.id).length;
-    const mcp = ((mc && mc.data) || []).map(s => {
-      const tools = Object.values(s.tools || {}).map(t => ({ name: t.name || '', description: t.description || '' }));
-      return {
-        name: s.name || '',
-        pluginId: s.pluginId || null,
-        authStatus: s.authStatus || '',
-        toolCount: tools.length,
-        tools: tools.slice(0, 24),
-        serverName: (s.serverInfo && s.serverInfo.name) || '',
-        serverVersion: (s.serverInfo && s.serverInfo.version) || '',
-        status: s.runtimeStatus && (s.runtimeStatus.status || s.runtimeStatus.type) || 'ready',
-      };
-    });
-    pluginCache = { at: Date.now(), plugins, skills, mcp, errors, assets };
-    return pluginCache;
-  })();
-  const clear = () => { pluginLoading = null; };
-  pluginLoading.then(clear, clear);
-  return pluginLoading;
-}
-
-function sendPluginAsset(res, id, kind) {
-  const key = id + '|' + (kind === 'logo' ? 'logo' : 'icon');
-  const full = pluginCache.assets.get(key) || pluginCache.assets.get(id + '|logo') || pluginCache.assets.get(id + '|icon');
-  if (!full || !fs.existsSync(full)) return false;
-  // 仅允许缓存中登记过的插件图标路径
-  const ext = path.extname(full).toLowerCase();
-  const type = MIME[ext] || (ext === '.svg' ? 'image/svg+xml' : 'application/octet-stream');
-  let st; try { st = fs.statSync(full); } catch (e) { return false; }
-  const headers = { 'Content-Type': type, 'Content-Length': st.size, 'Cache-Control': 'private, max-age=3600' };
-  if (ext === '.svg') headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'";
-  res.writeHead(200, headers);
-  const stream=fs.createReadStream(full);stream.on('error',()=>res.destroy());res.once('close',()=>stream.destroy());stream.pipe(res);
-  return true;
 }
 
 // ---------------- 资料库（历史产物 + 当前工作区最近文件） ----------------
@@ -792,16 +711,35 @@ function onMessage(msg) {
 
 function handleServerRequest(msg) {
   const m = msg.method;
-  let result = {};
-  // The phone has no approval UI. Leave privileged operations for the desktop user.
-  if (m === 'item/commandExecution/requestApproval' || m === 'item/fileChange/requestApproval') {
-    result = { decision: 'decline' };
-  } else if (m === 'execCommandApproval' || m === 'applyPatchApproval') {
-    result = { decision: 'denied' };
-  } else if (m === 'item/tool/requestUserInput') {
-    result = { answers: {} };
+  const supported=['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval','execCommandApproval','applyPatchApproval'];
+  if (supported.includes(m)) {
+    const id=JSON.stringify(msg.id), p=msg.params||{};
+    if (approvals.has(id)) return;
+    const permission=m==='item/permissions/requestApproval';
+    if (approvals.size>=64 || (permission && (!p.permissions || typeof p.permissions!=='object'))) {
+      replyServer(msg.id,approvalResult({method:m},false)); return;
+    }
+    const scope=permission?'turn':p.grantRoot?'session':'once';
+    const entry={id,rpcId:msg.id,method:m,threadId:p.threadId||p.conversationId||'',scope,
+      title:permission?'授予权限':p.grantRoot?'授权目录写入':m.includes('file')||m.includes('Patch')?'修改文件':'执行命令',
+      cwd:String(p.cwd||''),reason:String(p.reason||''),
+      detail:Array.isArray(p.command)?JSON.stringify(p.command):String(p.command||((p.fileChanges||p.changes)?JSON.stringify(p.fileChanges||p.changes,null,2):p.grantRoot||p.reason||'电脑未提供操作详情')),
+      createdAt:Date.now(),expiresAt:Date.now()+300000};
+    if(permission){
+      entry.permissions=structuredClone(p.permissions);
+      entry.detail=JSON.stringify(entry.permissions,null,2);
+    } else if(p.grantRoot){
+      entry.detail='允许写入目录  '+p.grantRoot+(entry.detail===p.grantRoot?'':'\n'+entry.detail);
+    } else if(p.networkApprovalContext){
+      entry.detail+='\n网络访问  '+JSON.stringify(p.networkApprovalContext);
+    }
+    entry.timer=setTimeout(()=>{ if(approvals.has(id)) decideApproval({id,allow:false}); },300000).unref();
+    approvals.set(id,entry);
+    broadcast('approval',approvalList().find(x=>x.id===id));
+    return;
   }
-  sendRaw({ jsonrpc: '2.0', id: msg.id, result });
+  if (m === 'item/tool/requestUserInput') replyServer(msg.id,{answers:{}});
+  else replyServer(msg.id,{});
 }
 
 async function computeFiles(t, turnId) {
@@ -855,6 +793,11 @@ async function computeFiles(t, turnId) {
 }
 
 function handleNotification(m, p) {
+  if(m==='serverRequest/resolved'){
+    const id=JSON.stringify(p.requestId),entry=approvals.get(id);
+    if(entry){clearTimeout(entry.timer);approvals.delete(id);broadcast('approvalResolved',{id});}
+    return;
+  }
   const threadId = p.threadId || (p.thread && p.thread.id) || (p.turn && p.turn.threadId);
   switch (m) {
     case 'thread/archived':
@@ -1028,7 +971,7 @@ function broadcast(event, data) {
 // ---------------- 动作 ----------------
 async function createThread() {
   if (!appReady) throw Object.assign(new Error('桥接服务尚未就绪，请稍等几秒'), { status: 503 });
-  const r = await rpc('thread/start', { cwd: state.cwd, model: state.model, approvalPolicy: 'never', sandbox: 'workspace-write' }, 60000);
+  const r = await rpc('thread/start', { cwd: state.cwd, model: state.model, approvalPolicy: 'on-request', sandbox: 'workspace-write' }, 60000);
   const th = r.thread || r;
   const t = threadRuntime(th.id, th.cwd || state.cwd);
   t.model = th.model || state.model; t.effort = state.effort; t.title = '新对话'; t.itemsLoaded = true;
@@ -1076,7 +1019,7 @@ function scheduleThreadRelease(t, delay) {
 async function resumeThread(t) {
   if (!appReady) throw Object.assign(new Error('桥接服务尚未就绪，请稍等几秒'), { status: 503 });
   try {
-    const r = await rpc('thread/resume', { threadId: t.id, cwd: t.cwd, model: t.model || state.model, approvalPolicy: 'never', sandbox: 'workspace-write' }, 60000);
+    const r = await rpc('thread/resume', { threadId: t.id, cwd: t.cwd, model: t.model || state.model, approvalPolicy: 'on-request', sandbox: 'workspace-write' }, 60000);
     const th = r.thread || r || {};
     if (th.cwd) t.cwd = th.cwd;
     if (th.name) t.title = th.name;
@@ -1385,14 +1328,14 @@ function saveSettings(body) {
         throw problem(503, '无法确认电脑端设置，请刷新后重试');
       }
     } else {
-      try { config.writeDefaults(CONFIG_FILE, { model, effort }); }
+      try { if (options.persistDefaults !== false) config.writeDefaults(CONFIG_FILE, { model, effort }); }
       catch (e) { log('default settings failed', e.message); throw problem(503, '电脑端默认设置保存失败'); }
       if (model) state.defaultModel = model;
       if (effort) state.defaultEffort = effort;
       if (!state.currentThreadId) syncCurrentPrefs();
     }
   }
-  if (cwd !== null) { state.cwd = path.resolve(cwd); libraryExtras.clear(); libraryCache.at = 0; pluginCache.at = 0; }
+  if (cwd !== null) { state.cwd = path.resolve(cwd); libraryExtras.clear(); libraryCache.at = 0; }
   for (const name of ['userName', 'appName']) {
     if (body[name] != null) state[name] = Array.from(String(body[name]).replace(/\s+/g, ' ').trim()).slice(0, 24).join('') || config.defaultNames[name];
   }
@@ -1470,37 +1413,13 @@ function sendLocalFile(res, full, inline, nameHint) {
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://x');
+    if (options.native && !u.pathname.startsWith('/api/') && u.pathname!=='/health')
+      return json(res,404,{ok:false,error:'请使用 Codex 远程桌面程序'});
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
-    if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/index.html')) {
-      const f = path.join(DIR, 'index.html');
-      if (!fs.existsSync(f)) { res.writeHead(404); res.end('index.html missing'); return; }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(fs.readFileSync(f)); return;
-    }
-    if (req.method === 'GET' && u.pathname === '/pair') {
-      const host = req.headers.host?.toLowerCase();
-      if (host === '127.0.0.1:' + server.address().port || host === 'localhost:' + server.address().port) {
-        res.writeHead(302, { Location: 'http://127.0.0.1:' + pairServer.address().port + '/pair', 'Cache-Control': 'no-store' });
-        res.end(); return;
-      }
-      json(res, 403, { ok: false, error: '请在电脑本机打开配对页' }); return;
-    }
-    if (req.method === 'GET' && u.pathname === '/qrcode.js') {
-      const f = path.join(DIR, 'qrcode.js');
-      if (!fs.existsSync(f)) { res.writeHead(404); res.end(''); return; }
-      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'max-age=86400' });
-      res.end(fs.readFileSync(f)); return;
-    }
-    if (req.method === 'GET' && u.pathname === '/codex-icon.png') {
-      const f = path.join(DIR, 'codex-icon.png');
-      if (!fs.existsSync(f)) { res.writeHead(404); res.end(''); return; }
-      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' });
-      res.end(fs.readFileSync(f)); return;
-    }
     if (req.method === 'GET' && u.pathname === '/health') {
       const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
-      json(res, 200, { ok: true, ready: appReady, pid: process.pid, version: '1.10.0', liveSync:1, ...(local ? { pairPort: pairServer.address()?.port } : {}) }); return;
+      json(res, 200, { ok: true, ready: appReady, pid: process.pid, version: '2.0.0', liveSync:1, ...(local ? { pairPort: pairServer.address()?.port } : {}) }); return;
     }
     if (req.method === 'GET' && u.pathname === '/pair-info') {
       if (!tokenOk(req, u)) { json(res, 401, { ok: false, error: '需先在电脑本机配对' }); return; }
@@ -1520,6 +1439,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (u.pathname.startsWith('/api/')) {
       if (!tokenOk(req, u)) { json(res, 401, { ok: false, error: 'unauthorized', code: 'BAD_TOKEN' }); return; }
+      if (req.method === 'GET' && u.pathname === '/api/approvals') {
+        json(res,200,{ok:true,approvals:approvalList()}); return;
+      }
+      if (req.method === 'POST' && u.pathname === '/api/approval') {
+        json(res,200,decideApproval(await readBody(req,4096))); return;
+      }
 
       if (req.method === 'GET' && u.pathname === '/api/connection') {
         json(res, 200, { ok: true, ready: appReady, serverTime: Date.now(), cursor: events.cursor, currentThreadId: state.currentThreadId }); return;
@@ -1640,25 +1565,6 @@ const server = http.createServer(async (req, res) => {
         saveState(); publishSelection(t);
         json(res, 200, { ok: true, thread: pubThread(t), state: pubState() }); return;
       }
-      if (req.method === 'GET' && u.pathname === '/api/plugins') {
-        try {
-          const d = await loadPluginData(u.searchParams.get('refresh') === '1');
-          json(res, 200, {
-            ok: true, updatedAt: d.at, errors: d.errors,
-            plugins: d.plugins, skills: d.skills, mcp: d.mcp,
-            counts: { plugins: d.plugins.length, skills: d.skills.length, mcp: d.mcp.length },
-          });
-        } catch (e) {
-          json(res, 200, { ok: true, updatedAt: pluginCache.at, errors: [String(e.message || e)], plugins: pluginCache.plugins, skills: pluginCache.skills, mcp: pluginCache.mcp, counts: { plugins: pluginCache.plugins.length, skills: pluginCache.skills.length, mcp: pluginCache.mcp.length } });
-        }
-        return;
-      }
-      if (req.method === 'GET' && u.pathname === '/api/plugin-asset') {
-        const id = u.searchParams.get('id') || '';
-        const kind = u.searchParams.get('kind') || 'icon';
-        if (!sendPluginAsset(res, id, kind)) { json(res, 404, { ok: false, error: '插件图标不存在' }); }
-        return;
-      }
       if (req.method === 'GET' && u.pathname === '/api/library') {
         try {
           const items = await buildLibrary(u.searchParams.get('refresh') === '1');
@@ -1770,28 +1676,7 @@ const pairServer = http.createServer(async (req, res) => {
     catch (err) { return json(res, err.status || 500, { ok: false, error: err.status ? err.message : '配对失败，请重新生成' }); }
   }
   if (filename === '/pair-info') return pairingInfo(res, true);
-  if (filename === '/relay-guide' || filename === '/relay-admin') {
-    try {
-      const {renderGuide}=require('./desktop/connection/relay-guide');
-      const html=renderGuide({admin:filename==='/relay-admin'});
-      res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
-      res.end(html);
-    } catch {json(res,404,{ok:false,error:'本机教程不完整，请重新解压完整电脑包'});}
-    return;
-  }
-  const pages = new Map([['/', 'pair.html'], ['/pair', 'pair.html'], ['/qrcode.js', 'qrcode.js'], ['/codex-icon.png', 'codex-icon.png']]);
-  if (/^\/docs\/images\/relay-[a-z-]+\.png$/.test(filename)) pages.set(filename,filename.slice(1));
-  pages.set('/pairing-ui.js', 'desktop/connection/pairing-ui.js');
-  if (filename === '/jsQR.js') {
-    try { pages.set('/jsQR.js', path.relative(DIR, require.resolve('jsqr'))); } catch {}
-  }
-  const file = pages.get(filename);
-  if (!file) return json(res, 404, { ok: false });
-  fs.readFile(path.join(DIR, file), (err, data) => {
-    if (err) return json(res, 404, { ok: false });
-    const type = file.endsWith('.js') ? 'application/javascript' : file.endsWith('.png') ? 'image/png' : 'text/html; charset=utf-8';
-    res.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': type }); res.end(data);
-  });
+  json(res,404,{ok:false});
 });
 function pairingInfo(res, local = false) {
   json(res, 200, { ok: true, port: server.address()?.port || PORT, ips: primaryLanIps(), ready: appReady,
@@ -1806,9 +1691,9 @@ function listen(socket, port, host) {
 async function start() {
   const httpPort = await listen(server, PORT, HOST);
   let pairPort;
-  try { pairPort = await listen(pairServer, PAIR_PORT, '127.0.0.1'); }
+  try { if(!options.native)pairPort = await listen(pairServer, PAIR_PORT, '127.0.0.1'); }
   catch (e) { server.close(); throw e; }
-  connections.relay.restore();
+  if(!options.native || !options.rpc)connections.relay.restore();
   watchDesktop(); liveDesktop.start();
   log('API listening', HOST, httpPort);
   log('Pair locally at http://127.0.0.1:' + pairPort + '/pair');
@@ -1818,18 +1703,21 @@ async function start() {
 }
 async function close() {
   closing = true; liveDesktop.close();
+  for (const entry of approvals.values()) clearTimeout(entry.timer);
+  approvals.clear();
   connections.close();
   clearInterval(poll); clearTimeout(pendingRefresh);
   dbWatcher?.close(); fs.unwatchFile(CONFIG_FILE);
   for (const t of T.values()) { clearLive(t); clearTimeout(t.releaseTimer); }
   for (const res of clients) res.end();
   if (child && !child.killed) child.stdin.end();
-  await Promise.all([server, pairServer].map(s => new Promise(done => { s.close(done); s.closeAllConnections(); })));
+  await Promise.all([server, pairServer].filter(s=>s.listening).map(s => new Promise(done => { s.close(done); s.closeAllConnections(); })));
 }
-return { start, close, ...(options.rpc ? { notify: handleNotification, refresh: refreshIndex } : {}) };
+return { start, close, management:(route,body)=>connections.management(route,body), decideApproval,
+  nativeStatus:()=>({ready:appReady,mode:options.rpc?'mock':'real',devices:connections.devices.publicList(),
+    relay:connections.relay.publicStatus(),ips:primaryLanIps(),approvals:approvalList(),
+    tickets:[...connections.tickets.pending.keys()],online:new Set([...clients].map(x=>x.deviceId).filter(Boolean)).size,
+    httpPort:server.address()?.port,pairPort:pairServer.address()?.port,appServerPid:child?.pid||null}),
+  ...(options.rpc ? { notify: handleNotification, serverRequest:handleServerRequest, refresh: refreshIndex } : {}) };
 }
 module.exports = { createBridge };
-if (require.main === module) {
-  const bridge = createBridge();
-  bridge.start().catch(e => { console.error('Codex 远程启动失败', e.message); process.exitCode = 1; });
-}

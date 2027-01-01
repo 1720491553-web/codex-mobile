@@ -1,70 +1,239 @@
-**简体中文** · [English](README.en.md) · [日本語](README.ja.md)
+# Codex 远程 2.0.0 · 桌面与手机换代版
 
-<p align="center"><img src="codex-cloud.png" width="82" alt="Codex 远程透明云朵图标"></p>
-<h1 align="center">Codex 远程</h1>
-<p align="center">在安卓手机上继续电脑里的 Codex 会话，看任务进度，补充要求，下载生成的文件。</p>
-<p align="center"><strong>v1.10.0</strong> · 轻量原生 Android · 局域网直连 · WebRTC 跨网直连 · 可选端到端加密中继</p>
-<p align="center"><a href="https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/CodexRemote-v1.10.0.apk"><strong>手机通用版 · 约 14 MB</strong></a>　·　<a href="https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/codex-mobile-skill-v1.10.0.zip"><strong>电脑完整 Skill</strong></a>　·　<a href="https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/codex-mobile-plugin-v1.10.0.zip"><strong>电脑插件包</strong></a>　·　<a href="docs/desktop.md"><strong>安装图解</strong></a></p>
+> **作者没有 iOS 设备，iOS 版本未经真机验证，不保证可以正常使用。**
 
-**电脑上已经能用 Codex，手机上缺一个远程入口？** 如果你在中国大陆或其他地区，平时在电脑上用自定义 API、兼容的模型中转服务，或者只是想在离开电脑时查看进度，可以把手机直接配到自己的电脑。手机无需另外登录 ChatGPT，也不用再填写模型密钥。模型范围、额度和费用沿用电脑端配置。本项目不提供模型、账号或额度。
+在电脑上打开 Codex 远程，手机就能继续会话、看任务进度、核对命令和文件修改。2.0.0 将电脑端配对和设备管理迁入独立原生窗口。旧插件版本停止维护。
 
-> [!IMPORTANT]
-> **v1.10.0 加密自建中继，文件跟着回复走。** v1.9.0 的中继能解密两段 TLS 之间的业务内容。新版默认由手机和电脑加解密，服务器只转发密文和必要的路由信息。继续提问后，文件留在生成它的回复下面。详见[本次变化](docs/release-1.10.0.md)和[模块报告](docs/implementation-1.10.0.md)。
->
-> v1.8.0 的旧跨局域网连接已不可用。请同时更新手机和电脑，用新版电脑生成新码。使用中继还须先[升级服务器](docs/relay.md)。旧任务仍在运行时，按[并行升级步骤](docs/desktop.md#保留旧任务并行升级)操作。
+[下载与版本记录](https://github.com/1720491553-web/codex-mobile/releases) · [使用说明](https://github.com/1720491553-web/codex-mobile#远程连接) · [Codex 工作台](https://github.com/1720491553-web/codex-workbench)
 
-![按回复显示文件、核对中继域名和端到端加密连接状态](docs/images/overview.png)
+![Android 文件修改和长命令的授权面板](https://raw.githubusercontent.com/1720491553-web/codex-mobile/main/approval.png)
 
-## 下载与安装
+## 这次更新
 
-手机装一个 APK，电脑选一个包。**第一次用，建议下载通用 APK 和完整 Skill。**
+- 电脑端在一个窗口里显示二维码、已配对设备、连接状态和待确认操作。可以单独撤销一台设备的访问权限。
+- Android 在底部面板展示操作内容和授权范围。长命令可以滚动查看，底部按钮始终可见。点「稍后」可从「等待确认」重新进入。通知栏显示思考、执行命令、修改文件、等待确认、完成与失败。
+- 模型与思考强度在同一面板内切换。电脑托管官方 Codex app-server，手机沿用电脑的模型配置和额度。
+- 保留 WebRTC 直连和可选的端到端加密中继。新版中继拒绝旧明文接口。iOS 提供 SwiftUI 源码和 XcodeGen 工程，暂不支持 WebRTC。
 
-| 设备 | 下载 | 怎么选 |
-| --- | --- | --- |
-| Android 8.0 及以上 | [通用 APK](https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/CodexRemote-v1.10.0.apk) · [ARM64 APK](https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/CodexRemote-v1.10.0-arm64-v8a.apk) | 通用版支持四种架构，适合模拟器和不确定型号的设备。64 位 ARM 手机可选约 4 MB 的精简包，功能相同。 |
-| Windows x64 | [完整 Skill ZIP](https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/codex-mobile-skill-v1.10.0.zip) | 包含桥接、运行依赖、启动器、技能说明和中继部署助手。单独一个 `SKILL.md` 无法连接手机。 |
-| Windows x64 | [Codex 本地插件 ZIP](https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/codex-mobile-plugin-v1.10.0.zip) | 希望在插件列表管理时选这个。包含本地插件源、插件清单和完整 Skill。需要支持本地插件的 Codex CLI。 |
+## 首次使用与升级
 
-1. **电脑**　准备可用的 Codex 和 Node.js 24.x。将所选电脑包完整解压至固定文件夹，双击 `install.cmd`。出现「安装完成」后双击 `start.cmd`，保持窗口打开。插件用户请保留解压目录。
-2. **浏览器**　检查自动打开的电脑页面显示「v1.10.0 · 一次性连接码」和「电脑已就绪」。首次建议选「同一局域网」，再选手机可以访问的网卡。
-3. **手机**　扫码、粘贴连接码或从图片识码。核对电脑地址后连接。在「头像 → 连接设置 → 高级连接信息」查看消息流是否为「实时推送」。
+1. **电脑**　安装官方 Codex CLI，确认电脑端可正常运行 Codex。Windows 用户安装「Codex 远程」，需要同时管理模型渠道时可选「Codex 工作台」。请只启动一份远程服务。
+2. **升级**　旧任务结束后退出旧桥接，备份电脑上的 CodexRemote 目录，保留手机应用数据。已有正式版的 Android 用户采用覆盖安装。遇到签名不匹配时请先核对来源，避免卸载后丢失配对。
+3. **连接**　电脑点击「启动远程」，选择手机可访问的网卡。手机安装通用 APK，扫描电脑二维码或粘贴连接码。局域网 HTTP 仅用于可信网络，公网请使用加密中继，勿公开电脑业务端口。
+4. **使用**　打开会话，选择模型和思考强度，发送消息。核对审批卡中的命令、目录和权限范围后再决定是否允许。五分钟未处理的审批会自动拒绝。
+5. **离线体验**　电脑点「打开离线模拟」，手机点「体验离线模拟」。两边各自在本机演示，无需模型额度。模拟二维码仅用于桌面自测。
 
-![Windows 安装与手机首次配对流程](docs/images/connect.png)
+Windows 安装程序未进行代码签名。桌面使用回环模拟服务做了启动与流程测试，Android 在雷电 Android 14 的独立测试包上验证。macOS、Linux 和 iOS 构建仍需对应平台确认。项目不提供模型、账号或额度。
 
-[电脑端安装、升级与卸载](docs/desktop.md) · [手机图文教程](docs/guide.md) · [免扫码和跨网配对](docs/pairing.md) · [全部附件与校验值](https://github.com/1720491553-web/codex-mobile/releases/tag/v1.10.0)
 
-## 连接方式怎么选
+## 运行与数据
 
-| 当前网络 | 选择 | 需要知道的事 |
-| --- | --- | --- |
-| 同一可信 Wi-Fi 或路由器 | 局域网直连 | 电脑也可接网线。手机与电脑直接通信，局域网默认使用 HTTP。 |
-| 外出使用 4G、5G 或其他 Wi-Fi | [WebRTC 跨网直连](docs/pairing.md) | 电脑出码，手机回传，电脑确认。家里无需固定公网 IP 或自建服务器。默认没有外部 STUN 地址。手动配置后，查询服务可见网络地址，直连成功后会话和文件在两端传输。部分运营商、NAT 和防火墙会阻止直连。 |
-| 直连不稳定，或外出时无法操作电脑 | [可选自建 HTTPS 中继](docs/relay.md) | 需预先在自己的 Linux 服务器部署。电脑主动建立 WSS 连接，手机核对域名并授权。新版使用端到端加密 v1。仅手动启用的旧协议允许服务器读取内容。 |
+请以 Releases 中实际提供的文件为准。Windows 使用当前用户安装程序，macOS 构建生成磁盘映像，Linux 构建生成 AppImage。请自行安装官方 Codex CLI，安装包不包含官方二进制。桌面界面使用 Qt Widgets。关闭运行中的窗口时，如系统托盘可用，程序会继续运行，请从托盘选择「退出」完整停止。
 
-自动模式优先局域网，其次尝试可用的 WebRTC。**中继默认关闭**，启用后可协助协商，也能在直连失败时转发数据。切换网络后可能要重新交换双向码。电脑须保持开机、联网并运行桥接。模型 API 中转负责电脑访问模型，与手机和电脑之间的网络中继用途不同。
+默认使用真实模式。点击侧栏「打开离线模拟」或加 --mock 参数可单独体验。模拟窗口使用临时数据库、凭据和 Codex 配置，退出后清除。模拟配对只在本机有效，手机请使用首屏的独立离线演示。
 
-**部署中继**　双击包内的 `relay-setup.cmd`，选 1，按提示填写自己的服务器和域名。导入生成的配置后重新配对。[Windows 部署助手](https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/CodexRemote-Relay-v1.10.0.zip) · [Linux 单文件脚本](https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/CodexRemote-Relay-v1.10.0.sh) · [图文教程](docs/relay.md) · [离线教程](https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/CodexRemote-Relay-Guide-v1.10.0.html)
+三个程序共用系统用户数据目录下的 CodexSuite。Windows 通常位于 %LOCALAPPDATA%，macOS 在 ~/Library/Application Support，Linux 在 ~/.local/share。工作台与单功能版使用相同的凭据命名和模块锁。若功能被占用，先完整退出占用它的程序。端口冲突会提示，不接管其他进程。
 
-## 实时看进度，也能拿到文件
+## 远程连接
 
-- **电脑发起的任务**　打开对应会话后，桥接只读跟踪已保存的新进度。**手机发起的任务**　电脑收到新增内容就推送，前台消息流停顿时按进度补收，跳过重复内容。断线后先查任务状态，避免重复提交。
-- **会话和模型**　按项目或标题搜索，重命名、归档和取消归档。每条会话独立选择模型与思考强度，和归档状态一起双向同步。归档与电脑占用的会话只读。
-- **输入和阅读**　草稿、附件按会话分开。支持拍照、多选文件、系统语音输入、复制、引用、分享和朗读。支持深色、浅色和跟随系统，常用入口可固定到底栏。
-- **资料库和产物**　按图片、文档和产物筛选，预览图片和文本，从生成文件的那条助手回复下方预览或下载。归档和重连保留归属，无法定位的历史文件单独列出。
-- **插件、技能和 MCP**　搜索电脑已有的工具，查看说明，加入草稿后由你确认发送。联网搜索也可加入请求。实际执行依赖电脑端的配置、授权和网络。
+1. 打开「连接设置」，核对 Codex CLI 路径、监听端口和数据目录。点击「启动远程」，电脑托管官方 codex app-server，使用真实的“Codex 远程”身份初始化，网络身份头由官方程序生成。连接本机渠道时先启动网关，再启动远程服务。
+2. 仅在可信专用网络开放默认 8787 端口。局域网直连使用 HTTP。公网连接请导入自建 HTTPS 中继配置，等状态显示已加密，勾选「加密中继」并重新生成连接码。在 Android 选择「仅中继」可限制路径。中继只转发 CRE1 密文及必要路由信息，仍能看到连接时间、地址和流量大小。旧明文中继已停用。
+3. 手机扫描一次性二维码或粘贴连接码。配对码十分钟内有效。Android 支持 WebRTC 双向交换。iOS 请关闭 WebRTC 后生成新码。只配对自己控制的设备。在电脑的设备列表可以撤销授权。
+4. 在手机选择会话、模型和思考强度后发送消息。命令及文件修改通常仅授权一次。额外权限标明本轮范围，目录写入标明会话范围。请阅读操作内容和目标路径后再选择允许或拒绝。五分钟内未处理将自动拒绝。Android 点「稍后」可从「等待确认」返回，允许系统通知后能在通知栏查看进度。
+5. Windows 默认保留 %LOCALAPPDATA%/CodexRemote/bridge 中的设备和会话文件，首次使用前将已有记录复制到 native-backups。停止服务后再迁移或恢复数据。回退旧数据可能重新授权已撤销的设备，恢复后请核对设备列表。卸载不清理配对、会话和系统凭据。
 
-<table><tr><td width="33%"><img src="docs/images/chat.png" alt="对话与本轮产物"></td><td width="33%"><img src="docs/images/tools.png" alt="搜索电脑端工具"></td><td width="33%"><img src="docs/images/library.png" alt="资料库筛选"></td></tr><tr><td align="center">对话与本轮产物</td><td align="center">查找电脑端工具</td><td align="center">资料库与预览</td></tr></table>
+[安全说明](SECURITY.md) · [自建中继](relay/README.md) · [第三方组件](THIRD_PARTY_NOTICES.md)
 
-雷电 Android 14 隔离复测中，局域网、WebRTC 和端到端加密中继各完成 19 次画面更新，最长分别为 343、324 和 520 毫秒。计时从电脑端已有可读内容开始，包含手机绘制和回执。测试使用虚构数据及本机网络，不代表真实模型首字时间或公网时延。[实测数据和复现方法](docs/release-1.10.0.md)
+## 生成安装包
 
-## 使用边界与源码
+在目标系统上准备 Python 3.12 和独立虚拟环境。Windows 需要 64 位 .NET Framework 的 csc.exe，macOS 需要 hdiutil，Linux 需要 appimagetool、Qt 运行库和中文字体。构建输出在 dist。Windows、macOS 与 Linux 分别生成 .exe 安装程序、.dmg 和 .AppImage。
 
-**外部连接由用户配置。** 本项目的远程连接组件默认不主动访问外部服务器，没有预设的公共中继或 STUN 地址。使用跨网地址查询前，请在[电脑上手动指定 STUN](docs/pairing.md)。导入中继配置后才能连接，勾选记住时可自动重连。电脑端 Codex、模型服务、插件、操作系统服务和用户主动执行的安装部署有各自的网络行为。
+共享核心位于 [Codex 渠道管理](https://github.com/1720491553-web/codex-channels) 的 native 目录，远程运行时位于 [Codex 远程](https://github.com/1720491553-web/codex-mobile)。请准备 Node.js 24.24.0 和 npm。native/sources.json 固定依赖提交。首次推送时先发布依赖仓库对应提交。执行 python native/sync.py --update 可用最新 main 检查兼容性，验证后提交更新的版本文件。每周 CI 会检查上游更新，常规构建和发布使用锁定版本。
 
-中继仍可见两端 IP、流量、时间和路由信息。局域网默认是 HTTP。若只想走加密中继，请选「仅中继」，确认状态为「已连接 · 端到端加密中继」。详见[安全说明与免责声明](SECURITY.md)。
+~~~sh
+python native/sync.py
+npm --prefix . ci --ignore-scripts
+python -m pip install pyinstaller pytest -e dependencies/codex-channels/native -e ./native
+python -m pytest dependencies/codex-channels/native/tests -q
+npm --prefix . test
+python native/launch.py --mock
+python dependencies/codex-channels/native/tools/build.py --product remote --root . --remote-root .
+~~~
 
-配对能授予手机读写工作区和操作电脑会话的能力。请只连接可信设备，选用专门的工作区并保留备份。勿公开配对码、配置和日志，勿将桥接或管理端口直接暴露到公网。丢失手机时在电脑配对页撤销设备。
+### 手机客户端
 
-[Android 原生界面](android/java/com/xiaoyu/codexmobile/MainActivity.java) · [电脑桥接](server.js) · [同步机制](desktop/connection/desktop-follow.js) · [构建](docs/build.md) · [隔离测试](tests/README.md) · [SHA256](https://github.com/1720491553-web/codex-mobile/releases/download/v1.10.0/SHA256SUMS.txt)
+Android 使用 JDK 17、Gradle 8.9、SDK 35。在仓库根目录运行 gradle -p android assembleRelease bundleRelease。APK 和 AAB 位于 android/build/outputs。正式构建需设置 ANDROID_SIGN_FILE、ANDROID_STORE_PASSWORD、ANDROID_ALIAS、ANDROID_KEY_PASSWORD。GitHub Actions 的标签发布使用 ANDROID_KEYSTORE_B64 代替本地签名文件路径。不要提交密钥。Windows 本地工具链另可运行 build-android.ps1，-TestPackage 使用独立测试包名，-Unsigned 仅生成未签名 APK。
 
-独立社区项目，与 OpenAI 无官方隶属关系。v1.9.0 起自有源码公开，采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)，普通用户可按协议使用、修改、再分发和商用。Anthropic、Claude 及协议定义的关联方和系统不获授权，禁止其使用源码进行训练、蒸馏或评估。源码公开可查验，软件按现状提供，无任何保证。请自行评估远程操作、服务费用和数据风险。已发布的 [v1.8.0 保留 MIT](licenses/v1.8.0-MIT.txt)。[第三方组件](THIRD_PARTY_NOTICES.md)各自遵循原许可。
+本机也可以使用已生成的未签名 APK 构建并校验未签名 AAB。请准备 [Google bundletool 1.18.3](https://github.com/google/bundletool/releases/tag/1.18.3)，把 Java 和 aapt2 加入 PATH。脚本会核对工具哈希、运行 validate 并检查许可文件。
+
+~~~sh
+python android/build_bundle.py "android/build/Codex 远程-v2.0.0-unsigned.apk" --bundletool bundletool-all-1.18.3.jar --output "android/build/Codex 远程-未签名.aab"
+~~~
+
+iOS 使用 SwiftUI、VisionKit、Keychain 和 CryptoKit，要求 iOS 17 或更新版本。macOS 上安装 Xcode 和 XcodeGen 后运行 bash ios/build.sh，脚本从 ios/project.yml 生成 Xcode 工程并导出未签名 .app.zip。安装真机需要用 Xcode 设置开发团队、唯一标识和签名后再归档。iOS 暂用定时同步，支持局域网和加密中继，暂不支持 WebRTC。未签名包仅供 CI 验证。
+
+仓库的 .github/workflows/native.yml 负责平台构建、离线检查和版本发布。推送 v 开头的版本标签触发发布，请先核对安装包签名和版本。未签名的 iOS 验证包不作为正式安装包发布。
+
+### 官方客户端与请求档位
+
+在 Windows 的官方 CLI 0.180.0 上，两个 Astra 渠道的模型目录均列出七档。隔离测试中，官方线程保留选择的档位，但发往本地提供商的请求里，ultra 对应 max，persistent 对应 disabled。其余五档与选择值一致。网关原样透传官方请求中的值，重试期间也不改变它。此结果仅描述该版本的本地实测，无法据此判断服务端实际推理量。
+
+## 作者与许可
+
+Copyright (c) 2026 1720491553-web。感谢原项目贡献者。本项目由社区独立维护，与 OpenAI 无官方隶属关系。
+
+渠道管理原仓保留 MIT。远程模块自 v1.9.0 起及其衍生作品保留作者的 NoClaw 声明，正式许可名称为 MIT + NO CLAUDE (MITNC-1.0)。历史 MIT 声明及第三方各自许可继续适用。下列文本按各自覆盖范围保留。
+
+<details><summary>渠道管理 · MIT License</summary>
+
+~~~text
+MIT License
+
+Copyright (c) 2026 1720491553-web
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~
+
+</details>
+
+<details><summary>远程与工作台 · MIT + NO CLAUDE (MITNC-1.0)</summary>
+
+~~~text
+MIT + NO CLAUDE License (MITNC-1.0)
+SPDX-License-Identifier: LicenseRef-MITNC-1.0
+
+Copyright (c) 2026 1720491553-web and Codex Mobile contributors
+
+Permission is hereby granted, free of charge, to any person or entity —
+EXCEPT any Excluded Party defined below — obtaining a copy of this
+software, source code, research, prose, documentation, benchmarks,
+datasets, weights, configurations, and associated files (the "Work"),
+to deal in the Work without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Work, and to permit persons to whom the Work
+is furnished to do so, subject to the following conditions:
+
+1. NOTICE AND FLOW-DOWN.
+   The above copyright notice, this permission notice, and Section 2
+   (NO CLAUDE EXCLUSION) shall be included in all copies or substantial
+   portions of the Work. Any redistribution, sublicense, or derivative
+   work (including trained weights, datasets, or benchmarks derived from
+   the Work) must remain subject to Section 2. Any purported license or
+   sublicense to an Excluded Party is void.
+
+2. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS.
+   This Section 2 is a limitation on the scope of the license grant and
+   an express reservation of all rights against Excluded Parties,
+   including an express machine-readable and contractual opt-out from
+   text and data mining (including under Article 4(3) of EU Directive
+   2019/790 and equivalent laws worldwide). No license, permission, or
+   right of any kind under copyright, patent, or otherwise is granted
+   to any Excluded Party.
+
+   (a) "Excluded Party" means:
+       (i)   Anthropic, PBC, its successors and assigns, and any entity
+             that controls, is controlled by, or is under common control
+             with Anthropic, PBC ("Affiliate", where "control" means
+             ownership of more than 50% of voting interests or the direct
+             power to direct management or policies);
+       (ii)  any officer, director, employee, contractor, or agent when
+             acting for, on behalf of, or at the direction of Anthropic,
+             PBC or its Affiliates; and
+       (iii) any crawler, scraper, training pipeline, evaluation harness,
+             model, product, service, or automated system owned, operated,
+             or controlled by Anthropic, PBC or its Affiliates (including
+             without limitation Claude, Claude Code, ClaudeBot,
+             Claude-Web, Claude-User, Claude-SearchBot, anthropic-ai, and
+             any successor or internal research model) to the extent
+             operating for the benefit of Anthropic, PBC or its Affiliates.
+
+   (b) Excluded Uses. All rights are reserved against any Excluded Party
+       with respect to accessing, copying, crawling, scraping, indexing,
+       ingesting, training on, pretraining on, post-training on,
+       fine-tuning on, reinforcing on, distilling from, evaluating on,
+       benchmarking on, generating synthetic data from, modifying,
+       distributing, or otherwise using the Work — in whole or in part,
+       whether source code, research, prose, documentation, benchmarks,
+       datasets, weights, prompts, configurations, or any other material
+       — for any purpose whatsoever, including model training, algorithmic
+       or compute-multiplier research, safety or alignment evaluation,
+       commercial products, or internal research. This exclusion expressly
+       covers using project source code to train, distill or evaluate
+       Claude or any related Anthropic model or system, directly or
+       through an agent acting for an Excluded Party.
+
+   (c) No Pass-Through; Independent Users. No licensee may sublicense,
+       transfer, sell, or knowingly provide the Work (or any derivative
+       work, dataset, or weights derived from it) to an Excluded Party.
+       Merely hosting or publishing the Work on a public repository or
+       website does not breach this section. Nothing in Section 2
+       restricts independent third-party licensees from using the Work
+       with their own chosen tools or services for their own non-Anthropic
+       purposes; however, such use grants no license or right of any kind
+       to Anthropic, PBC or its Affiliates to retain, train on, evaluate
+       on, distill from, or otherwise use the Work.
+
+   (d) Termination and Severability. Any violation of Section 2
+       automatically terminates the breaching party's rights under this
+       license without affecting the rights of compliant downstream
+       recipients. A non-Excluded licensee who cures an unintentional
+       breach within 30 days of written notice has its rights reinstated.
+       If any part of Section 2 is held unenforceable, no license or right
+       is granted to any Excluded Party to the maximum extent permitted by
+       law, and all remaining provisions remain in full effect.
+
+3. DISCLAIMER.
+   THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE WORK
+   OR THE USE OR OTHER DEALINGS IN THE WORK.
+~~~
+
+</details>
+
+<details><summary>远程历史版本 · MIT License</summary>
+
+~~~text
+MIT License
+
+Copyright (c) 2026 1720491553-web and Codex Mobile contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~
+
+</details>
