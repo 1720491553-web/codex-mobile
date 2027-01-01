@@ -1,0 +1,80 @@
+name: Codex 远程 · 补齐草稿中的桌面安装包
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 已通过的 main 原生构建编号
+        required: true
+        type: string
+      tag:
+        description: 现有草稿的版本标签
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: 确认来源为本仓库 main 上成功的原生构建
+        uses: actions/github-script@v8
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+          TAG: ${{ inputs.tag }}
+        with:
+          script: |
+            const { RUN_ID, TAG } = process.env
+            if (!/^\d+$/.test(RUN_ID) || !/^v\d+\.\d+\.\d+$/.test(TAG)) throw Error('构建编号或标签无效')
+            const repo = context.repo
+            const {data: run} = await github.rest.actions.getWorkflowRun({...repo, run_id: Number(RUN_ID)})
+            if (run.path !== '.github/workflows/native.yml' || run.event !== 'push' ||
+                run.head_branch !== 'main' || run.conclusion !== 'success' ||
+                run.head_repository.id !== context.payload.repository.id) throw Error('构建来源不匹配')
+            const {data: pkg} = await github.rest.repos.getContent({...repo, path:'package.json',ref:run.head_sha})
+            const version = JSON.parse(Buffer.from(pkg.content,'base64').toString('utf8')).version
+            if ('v'+version !== TAG) throw Error('构建版本与草稿不一致')
+            const {data: changes} = await github.rest.repos.compareCommitsWithBasehead({
+              ...repo, basehead: run.head_sha+'...'+context.sha
+            })
+            if (!['ahead','identical'].includes(changes.status) ||
+                changes.files.some(f => f.filename !== '.github/workflows/stage-desktop.yml'))
+              throw Error('自本次构建后源代码有变化，请选择最新构建')
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: native-{Linux,macOS}
+          path: packages
+      - name: 仅添加缺少的桌面附件，保留草稿和已有文件
+        uses: actions/github-script@v8
+        env:
+          TAG: ${{ inputs.tag }}
+        with:
+          script: |
+            const fs = require('node:fs')
+            const repo = context.repo
+            const tag = process.env.TAG
+            const {data: releases} = await github.rest.repos.listReleases({...repo,per_page:100})
+            const drafts = releases.filter(r => r.tag_name === tag && r.draft && r.target_commitish === 'main')
+            if (drafts.length !== 1) throw Error('找不到唯一匹配的 main 草稿')
+            const release_id = drafts[0].id
+            for (const [os,ext] of [['macOS','dmg'],['Linux','AppImage']]) {
+              const path = 'packages/native-'+os+'/Codex 远程.'+ext
+              if (!fs.lstatSync(path).isFile()) throw Error('缺少桌面安装文件')
+              const name = 'CodexRemote-'+tag.slice(1)+'-'+os+'.'+ext
+              const label = 'Codex 远程 '+tag.slice(1)+' · '+os+' 安装包 (.'+ext+')'
+              const {data: draft} = await github.rest.repos.getRelease({...repo,release_id})
+              if (!draft.draft || draft.tag_name !== tag) throw Error('草稿已经改变')
+              if (draft.assets.some(a => a.name === name)) continue
+              const data = fs.readFileSync(path)
+              const {data: asset} = await github.rest.repos.uploadReleaseAsset({
+                ...repo, release_id, name, label, data, headers: {'content-type':'application/octet-stream'}
+              })
+              if (asset.state !== 'uploaded' || asset.size !== data.length) throw Error('附件未完整上传')
+              core.info(name+' '+asset.size+' bytes')
+            }
