@@ -48,15 +48,6 @@ test('preview and download agree and turn artifacts belong to the selected threa
   assert.equal(image.isImage, true);
 });
 
-test('plugins, skills and MCP tools are listed with descriptions without running a task', async t => {
-  const f = await setup(t);
-  const result = await f.api('plugins?refresh=1');
-  assert.deepEqual(result.counts, { plugins: 1, skills: 1, mcp: 1 });
-  assert.equal(result.plugins[0].enabled, true);
-  assert.equal(result.skills[0].name, '示例技能');
-  assert.equal(result.mcp[0].tools[0].description, '读取示例');
-  assert.deepEqual(f.calls.sort(), ['mcpServerStatus/list', 'plugin/list', 'skills/list']);
-});
 
 test('private deployment files stay out of the library and previous workspace keys expire',async t=>{
   const f=await setup(t),path=require('node:path');

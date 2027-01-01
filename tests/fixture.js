@@ -53,7 +53,8 @@ async function fixture({ port = 0, token, initial = 'alpha', seed, stun = [], te
     { id: 'sample-a', displayName: '示例模型 A', defaultEffort: 'medium', efforts: ['low','medium','high','xhigh','max','ultra','persistent'] },
     { id: 'sample-b', displayName: '示例模型 B', defaultEffort: 'medium', efforts: ['low','medium','high'] },
   ];
-  const bridge = createBridge({ paths: { dataDir, cwd, codexHome }, port, pairPort: 0, host: '127.0.0.1', quiet: true, models, stun, testOrigin, interfaces,
+  const replies=[];
+  const bridge = createBridge({ reply:msg=>replies.push(msg),paths: { dataDir, cwd, codexHome }, port, pairPort: 0, host: '127.0.0.1', quiet: true, models, stun, testOrigin, interfaces,
     rpc: async (method, params) => {
       calls.push(method);
       if (method === 'thread/read') { if (slow.has(params.threadId)) await slow.get(params.threadId); return { thread: thread(params.threadId) }; }
@@ -62,9 +63,6 @@ async function fixture({ port = 0, token, initial = 'alpha', seed, stun = [], te
         return {data:thread(params.threadId).turns.slice(-params.limit).reverse()};
       }
       if (method === 'thread/list') return { data: ['alpha', 'beta', 'gamma'].map(thread) };
-      if (method === 'plugin/list') return { marketplaces: [{ name: '示例目录', plugins: [{ id: 'test', name: '本地文档', enabled: true, interface: { shortDescription: '读取示例资料' } }] }] };
-      if (method === 'skills/list') return { data: [{ cwd, skills: [{name:'示例技能', pluginId:'test', description:'整理项目文档与清单'}] }] };
-      if (method === 'mcpServerStatus/list') return { data: [{ name:'示例服务', tools: { test: {name:'read', description:'读取示例'} } }] };
       if (method === 'thread/unsubscribe') return { status: 'ok' };
       throw new Error('Unsupported test RPC');
     } });
@@ -81,7 +79,7 @@ async function fixture({ port = 0, token, initial = 'alpha', seed, stun = [], te
     throw error;
   }
   function call(route, body) {
-    const allowed = ['state','threads','archive','new','switch','settings','library','library/file','plugins','upload','preview','download','media'];
+    const allowed = ['state','threads','archive','new','switch','settings','library','library/file','approvals','approval','upload','preview','download','media'];
     if (!allowed.includes(route.split('?')[0])) throw new Error('Unexpected test route');
     return fetch(url + '/api/' + route, { headers, ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }) });
   }
@@ -122,6 +120,6 @@ async function fixture({ port = 0, token, initial = 'alpha', seed, stun = [], te
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 4 });
     }
   }
-  return { url, pair, headers, db, busy, slow, updates, thread, defaults, cwd, other, dataDir, events, call, api, calls, ...bridge, close };
+  return { url, pair, headers, db, busy, slow, updates, thread, defaults, cwd, other, dataDir, events, call, api, calls, replies, ...bridge, close };
 }
 module.exports = { fixture };

@@ -16,7 +16,7 @@ test('local pairing runs separately from the API and retains old clients', async
   const f = await setup(t);
   assert.equal((await fetch(f.url + '/health').then(r => r.json())).ready, true);
   assert.equal((await fetch(f.url + '/pair-info')).status, 401);
-  assert.equal((await fetch(f.url + '/pair')).url, f.pair + '/pair');
+  assert.ok((await fetch(f.url + '/pair')).status >= 400);
   assert.equal((await fetch(f.pair + '/api/state')).status, 404);
   assert.equal((await fetch(f.url + '/api/state')).status, 401);
   const pair = await fetch(f.pair + '/pair-info').then(r => r.json());

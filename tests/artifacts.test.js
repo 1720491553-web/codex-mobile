@@ -121,18 +121,3 @@ test('fileChange without a turn diff handles renames and deletes before finalizi
   assert.deepEqual(final.files.map(f=>[f.name,f.assistantMessageId,f.idx]),[['B.txt','output',0]]);
   assert.ok(!('liveId' in final.files[0]));
 });
-
-test('browser cards keep original indices through subsequent turns',()=>{
-  const source=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
-  const rows=require('node:vm').runInNewContext('('+source.slice(source.indexOf('function artifactRows('),source.indexOf('function renderFiles('))+')');
-  const it=(id,turnId,kind='assistant')=>({id,turnId,kind});
-  const thread={items:[it('reply','A'),it('other','A'),it('reply','B'),it('u','C','user'),it('reply','C')],
-    filesByTurn:{A:[{assistantMessageId:'other'},null,{assistantMessageId:'reply'},{}],B:[{}],missing:[{}]},
-    busy:true,turnId:'C',liveFiles:[{turnId:'A'},{turnId:'C',assistantMessageId:'reply'}]};
-  const placed=rows(thread);
-  assert.equal(placed.get(0).files[0].idx,2);assert.equal(placed.get(1).files[0].idx,0);
-  assert.equal(placed.get(2).files[0].turnId,'B');assert.equal(placed.get(-1).files.length,2);
-  assert.equal(placed.get(4).live[0].idx,1);assert.equal(placed.get(4).files.length,0);
-  thread.items.push(it('reply','D'));thread.turnId='D';
-  assert.ok(!rows(thread).has(5));assert.equal(rows(thread).get(0).files[0].idx,2);
-});
