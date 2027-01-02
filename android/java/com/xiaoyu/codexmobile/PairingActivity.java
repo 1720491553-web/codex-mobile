@@ -69,7 +69,7 @@ public final class PairingActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        String theme = getSharedPreferences("codex_mobile", MODE_PRIVATE).getString("theme", "dark");
+        String theme = getSharedPreferences("codex_mobile", MODE_PRIVATE).getString("theme", "system");
         dark = "system".equals(theme) ? (getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES : !"light".equals(theme);
         bg = dark ? 0xFF212121 : 0xFFFFFFFF;
@@ -88,11 +88,12 @@ public final class PairingActivity extends Activity {
         int inset = Math.max(dp(22), (getResources().getDisplayMetrics().widthPixels - dp(490)) / 2);
         layout.setPadding(inset, dp(8), inset, dp(30));
         scroll.addView(layout, new ScrollView.LayoutParams(MATCH, WRAP));
-        TextView back = label("‹  返回", 16, text, false);
-        back.setMinWidth(dp(72));
-        back.setGravity(Gravity.CENTER_VERTICAL);
+        Glyph back = new Glyph(this,"back",text,22);
+        back.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        back.setContentDescription("返回");
+        back.setTooltipText("返回");
         back.setOnClickListener(v -> finish());
-        layout.addView(back, new LinearLayout.LayoutParams(WRAP, dp(48)));
+        layout.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
         layout.addView(label("连接电脑", 24, text, true), row(22));
         layout.addView(label("在电脑的 Codex 远程中启动服务，点「复制连接码」。也可从图片识别二维码。", 15, muted, false), row(10));
         LinearLayout entry = new LinearLayout(this);

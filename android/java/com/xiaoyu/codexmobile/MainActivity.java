@@ -39,6 +39,7 @@ import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -50,7 +51,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.Space;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -93,17 +93,10 @@ public class MainActivity extends Activity {
 
     private static final String[] EFFORT_KEYS = {"low", "medium", "high", "xhigh", "max", "ultra", "persistent"};
     private static final Map<String, String> EFFORT_ZH = new HashMap<>();
-    private static final Map<String, String> EFFORT_HINT = new HashMap<>();
     static {
-        EFFORT_ZH.put("low", "低"); EFFORT_ZH.put("medium", "中"); EFFORT_ZH.put("high", "高");
-        EFFORT_ZH.put("xhigh", "超高"); EFFORT_ZH.put("max", "最大"); EFFORT_ZH.put("ultra", "极限"); EFFORT_ZH.put("persistent", "持续");
-        EFFORT_HINT.put("low", "响应最快，适合简单问答和快速修改。");
-        EFFORT_HINT.put("medium", "速度与思考深度平衡，日常推荐。");
-        EFFORT_HINT.put("high", "会花更多时间推理复杂问题。");
-        EFFORT_HINT.put("xhigh", "更深入的推理，适合复杂代码任务。");
-        EFFORT_HINT.put("max", "尽量深挖细节，耗时更长。");
-        EFFORT_HINT.put("ultra", "极限思考强度，适合最棘手的问题。");
-        EFFORT_HINT.put("persistent", "持续深度思考，耗时最长。");
+        EFFORT_ZH.put("low", "轻度"); EFFORT_ZH.put("medium", "中"); EFFORT_ZH.put("high", "高");
+        EFFORT_ZH.put("xhigh", "极高"); EFFORT_ZH.put("max", "Max"); EFFORT_ZH.put("ultra", "Ultra");
+        EFFORT_ZH.put("persistent", "Persistent");
     }
 
     // 颜色
@@ -158,9 +151,17 @@ public class MainActivity extends Activity {
     private TextView tvTopTitle, tvTopSub, tvBusyText, tvNote, tvPageTitle, tvBrand, tvDrawerName, tvDrawerStatus, tvDrawerAvatar, tvEmptyTitle, tvEmptySub;
     private Glyph tvSend, mic, jumpLatest;
     private LinearLayout composer, composeCard, composeTools, homeNav, homeIntro, inputs, toolbarTitle, attachmentRow;
-    private Glyph newButton, optionsButton;
+    private Glyph newButton, optionsButton, menuButton, expandButton;
+    private boolean wide, sidebarPinned;
+    private TextView approvalShortcut;
+    private int chatWidth;
+    private int glassMode;
+    private boolean reduceMotion;
+    private static final android.view.animation.Interpolator EASE =
+            new android.view.animation.PathInterpolator(.18f,.8f,.25f,1f);
+    private static final android.view.animation.Interpolator SPRING =
+            new android.view.animation.PathInterpolator(.2f,1.12f,.36f,1f);
     private TextView profile;
-    private ImageView emptyIcon;
     private LinearLayout promptRow, navContainer;
     private HorizontalScrollView fileRail;
     private static final String[][] DESTINATIONS = {
@@ -168,12 +169,13 @@ public class MainActivity extends Activity {
         {"photo", "图片"}, {"archive", "已归档"}, {"settings", "设置"}
     };
     private FrameLayout chatStage;
+    private LinearLayout modelPill;
     private TextView composerModel, composerEffort;
     private EditText searchThreads;
     private boolean showArchived, composing, keyboardShown, home, browseMore;
     private float gestureX, gestureY;
     private boolean swipeCandidate;
-    private String editTarget = "", draftOwner = "", pickerTarget = "";
+    private String draftOwner = "", pickerTarget = "";
     private int selectionVersion, pageVersion, loadVersion;
     private final Map<String, Draft> drafts = new HashMap<>();
     private final Map<String,JSONObject> dirtyItems = new HashMap<>();
@@ -201,16 +203,28 @@ public class MainActivity extends Activity {
 
     // 消息实时视图
     private final Map<String, TextView> assistantViews = new HashMap<>();
+    private final Map<String, MessageRow> messageRows = new HashMap<>();
+    private static final class MessageRow {
+        final JSONObject item;
+        final String text, kind;
+        final boolean live, readOnly;
+        final View row;
+        final TextView body;
+        MessageRow(JSONObject item, View row, TextView body, boolean live, boolean readOnly) {
+            this.item=item; this.row=row; this.body=body; this.live=live; this.readOnly=readOnly;
+            this.text=item.optString("text"); this.kind=item.optString("kind");
+        }
+        boolean matches(JSONObject other,boolean streaming,boolean locked) {
+            return item==other && live==streaming && readOnly==locked &&
+                    kind.equals(other.optString("kind")) && text.equals(other.optString("text"));
+        }
+    }
     private final Map<String, TextView> traceViews = new HashMap<>();
     private final Set<String> expandedTraces = new HashSet<>();
     private boolean renderPending = false;
 
-    // 思考强度弹层编辑态
-    private String editModel = "", editEffort = "medium";
-    private String[] editEfforts = EFFORT_KEYS;
-    private SeekBar editSeek;
-    private TextView editEffortName, editEffortHint;
-    private Glyph editMinus, editPlus;
+    private ModelPopover modelPopover;
+    private boolean syncingModel;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -225,6 +239,12 @@ public class MainActivity extends Activity {
         }
         themeMode = prefs.getString("theme", "system");
         applyColorSet();
+        if (getPackageName().endsWith(".studio")) {
+            if (getIntent().getBooleanExtra("wide",false))
+                setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            practice();
+            return;
+        }
         DeviceProfile profile = DeviceProfile.load(prefs);
         if (profile != null && !getIntent().getBooleanExtra("practice",false)) {
             baseUrl = profile.primary();
@@ -262,7 +282,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if(approvalDialog!=null){approvalDialog.dismiss();approvalDialog=null;}
         destroyed = true;
-        if (!lastStage.isEmpty()) stopService(new Intent(this,ProgressService.class));
+        if (!lastStage.isEmpty() && !(demoMode && getIntent().getBooleanExtra("practice",false))) stopService(new Intent(this,ProgressService.class));
         ui.removeCallbacksAndMessages(null);
         closeSheet();
         ++sseRun;
@@ -283,11 +303,12 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (modelPopover != null) { modelPopover.back(); return; }
         if (sheetDlg != null && sheetDlg.isShowing()) { closeSheet(); return; }
-        if (demoMode) { if(getIntent().getBooleanExtra("practice",false))finish();else recreate();return; }
         if (drawerOpen) { closeDrawer(); return; }
         if (pageOpen) { closePage(); return; }
         if (composing) { input.clearFocus(); setComposing(false); return; }
+        if (demoMode) { exitDemo(); return; }
         super.onBackPressed();
     }
 
@@ -296,17 +317,19 @@ public class MainActivity extends Activity {
     private int sp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, getResources().getDisplayMetrics()); }
 
     private void applyColorSet() {
+        glassMode = prefs.getInt("surface", 0);
+        reduceMotion = prefs.getBoolean("reduceMotion",false) || !android.animation.ValueAnimator.areAnimatorsEnabled();
         dark = !"light".equals(effectiveTheme());
         if (dark) {
-            cBg = 0xFF121212; cBg2 = 0xFF191919; cCard = 0xFF242424; cCard2 = 0xFF303030;
-            cTx = 0xFFF5F5F5; cTx2 = 0xFFD1D1D1; cTx3 = 0xFFA5A5A5; cLine = 0xFF303030; cLine2 = 0xFF424242;
+            cBg = 0xFF212121; cBg2 = 0xFF181818; cCard = 0xFF2F2F2F; cCard2 = 0xFF393939;
+            cTx = 0xFFF5F5F5; cTx2 = 0xFFD1D1D1; cTx3 = 0xFFACACAC; cLine = 0xFF3A3A3A; cLine2 = 0xFF565656;
             cUser = 0xFF303030;
         } else {
-            cBg = 0xFFFFFFFF; cBg2 = 0xFFFAFAFA; cCard = 0xFFFFFFFF; cCard2 = 0xFFF2F3FC;
-            cTx = 0xFF171D34; cTx2 = 0xFF53607A; cTx3 = 0xFF6B6B6B; cLine = 0xFFE5E5E5; cLine2 = 0xFFD4D4D4;
-            cUser = 0xFFEEEDFF;
+            cBg = 0xFFFFFFFF; cBg2 = 0xFFF9F9F9; cCard = 0xFFFFFFFF; cCard2 = 0xFFF3F3F3;
+            cTx = 0xFF171717; cTx2 = 0xFF454545; cTx3 = 0xFF686868; cLine = 0xFFE8E8E8; cLine2 = 0xFFDADADA;
+            cUser = 0xFFF4F4F4;
         }
-        cPurple = dark ? 0xFF98B9FF : 0xFF5146DC; cGreen = dark ? 0xFF62D8AD : 0xFF087E62; cRed = dark ? 0xFFFF928C : 0xFFC5332A;
+        cPurple = dark ? 0xFF91C5FF : 0xFF1468C3; cGreen = dark ? 0xFF62D8AD : 0xFF087E62; cRed = dark ? 0xFFFF928C : 0xFFC5332A;
     }
 
     private String effectiveTheme() {
@@ -432,6 +455,9 @@ public class MainActivity extends Activity {
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
     private String effortLabel(String e) { return EFFORT_ZH.containsKey(e) ? EFFORT_ZH.get(e) : (e == null ? "" : e); }
+    private int effortColor(String key) {
+        return "ultra".equals(key) || "persistent".equals(key) ? (dark ? 0xffc5acff : 0xff674091) : cTx;
+    }
 
     private String modelShort() { return modelShort(model); }
     private String modelShort(String model) {
@@ -555,10 +581,12 @@ public class MainActivity extends Activity {
     private interface JsonCb { void onOk(JSONObject j); void onErr(String msg); }
 
     private void apiGet(final String path, final JsonCb cb) {
+        if (demoMode) { offlineRequest(path,null,cb);return; }
         io.execute(() -> request("GET", path, null, cb));
     }
 
     private void apiPost(final String path, final JSONObject body, final JsonCb cb) {
+        if (demoMode) { offlineRequest(path,body,cb);return; }
         io.execute(() -> request("POST", path, body == null ? new JSONObject() : body, cb));
     }
 
@@ -756,7 +784,7 @@ public class MainActivity extends Activity {
                 // List refreshes must never change the conversation bound to the composer.
                 try { stateObj.put("threads", threadsArr); stateObj.put("archived", archivedArr); } catch (Exception ignored) {}
                 updateBusy();
-                if (drawerOpen) renderDrawerList();
+                if (drawerOpen || sidebarPinned) renderDrawerList();
             }
             @Override public void onErr(String msg) {
                 if (ticket == loadVersion && drawerOpen) toast("无法刷新，当前显示上次的对话列表");
@@ -938,7 +966,7 @@ public class MainActivity extends Activity {
                         stateObj.put("archived", archivedArr);
                     }
                     updateBusy();
-                    if (drawerOpen) renderDrawerList();
+                    if (drawerOpen || sidebarPinned) renderDrawerList();
                     break;
                 case "threadname":
                     if (curThread != null && d.optString("threadId").equals(curThread.optString("id"))) {
@@ -953,7 +981,7 @@ public class MainActivity extends Activity {
                         JSONObject th = archivedArr.optJSONObject(i);
                         if (th != null && d.optString("threadId").equals(th.optString("id"))) th.put("title", d.optString("title"));
                     }
-                    if (drawerOpen) renderDrawerList();
+                    if (drawerOpen || sidebarPinned) renderDrawerList();
                     break;
                 case "turn":
                     if(currentThreadId.equals(d.optString("threadId")))stage(d.optBoolean("busy")?"正在思考":value(d,"error","").isEmpty()?"已完成":"失败");
@@ -1064,7 +1092,9 @@ public class MainActivity extends Activity {
 
     // ==================== 欢迎页与主界面 ====================
     private boolean demoMode;
-    private TextView demoModel, demoStage;
+    private OfflineChat offline;
+    private int demoRun;
+    private boolean demoApproval;
     private String lastStage="";
     private final java.util.LinkedHashMap<String, JSONObject> pendingApprovals=new java.util.LinkedHashMap<>();
     private Dialog approvalDialog;
@@ -1075,8 +1105,30 @@ public class MainActivity extends Activity {
         promptApproval();
     }
     private void arrive(View v) {
-        v.setAlpha(.35f); v.setTranslationY(dp(14));
-        v.animate().alpha(1f).translationY(0).setDuration(210).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        v.animate().cancel();
+        if (reduceMotion) { v.setAlpha(1); v.setScaleX(1); v.setScaleY(1); v.setTranslationY(0); return; }
+        v.setAlpha(.45f); v.setTranslationY(dp(22));
+        v.setScaleX(.976f); v.setScaleY(.976f);
+        v.animate().alpha(1f).scaleX(1).scaleY(1).translationY(0).setDuration(320).setInterpolator(SPRING).start();
+    }
+
+    private LinearLayout floatingSurface(int radius) {
+        if (glassMode != 2) return new GlassSurface(this,dark,glassMode==1,!reduceMotion,radius);
+        LinearLayout box = stack(true);
+        box.setBackground(roundBg(cCard,radius,cLine));
+        return box;
+    }
+    private void prepareOverlay(Window window) {
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setWindowAnimations(0);
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        if (Build.VERSION.SDK_INT >= 31) window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+        if (Build.VERSION.SDK_INT >= 31 && glassMode == 0 && getWindowManager().isCrossWindowBlurEnabled()) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            attrs.setBlurBehindRadius(dp(9));
+            window.setAttributes(attrs);
+        }
     }
     private void legal(){
         LinearLayout card=sheetCard("关于 Codex 远程");
@@ -1093,52 +1145,117 @@ public class MainActivity extends Activity {
     }
     private void practice(){
         demoMode=true;
-        applySystemBars();
+        pendingTasks = new PendingTasks(null,"","");
         try{
-            modelsArr=new JSONArray();
-            for(String channel:new String[]{"A","B"}){
-                modelsArr.put(new JSONObject().put("id","gpt-6.3-astra__via__"+channel)
-                  .put("displayName","GPT 6.3 Astra · 模拟渠道 "+channel)
-                  .put("efforts",new JSONArray(java.util.Arrays.asList(EFFORT_KEYS))));
-            }
-            model=modelsArr.getJSONObject(0).getString("id");effort="high";
-        }catch(Exception ignored){}
-        root=new FrameLayout(this);
-        root.setBackgroundColor(cBg2);
-        ScrollView container=new ScrollView(this);
-        LinearLayout body=stack(true);
-        body.setPadding(dp(22),dp(44),dp(22),dp(28));
-        body.addView(textView("离线模拟",28,cTx,true));
-        addHint(body,"仅在本机演示，不连接电脑或请求模型。");
-        demoStage=textView("已就绪",17,cGreen,true);
-        demoStage.setOnClickListener(v->reviewApprovals());
-        demoStage.setBackground(roundBg(cCard2,18,0));
-        demoStage.setPadding(dp(18),dp(25),dp(18),dp(25));
-        body.addView(demoStage,llpMargin(MATCH,WRAP,0,28,0,20));
-        addSectionLabel(body,"模型与思考强度");
-        demoModel=textView(modelShort()+" · "+effortLabel(effort),16,cPurple,true);
-        demoModel.setOnClickListener(v->openModelSheet(false));
-        body.addView(demoModel,llpMargin(MATCH,dp(56),0,0,0,24));
-        TextView send=makePrimary("模拟任务与审批");
-        send.setOnClickListener(v->{
+            offline = new OfflineChat(EFFORT_KEYS);
+            applyState(offline.respond("/api/state",null).getJSONObject("state"));
+            online=ready=true;
+            buildUi();
+        }catch(org.json.JSONException error){ throw new IllegalStateException(error); }
+    }
+    private void exitDemo(){
+        if(getIntent().getBooleanExtra("practice",false)) finish(); else recreate();
+    }
+    private void demoOptions(){
+        LinearLayout body=sheetCard("离线模拟");
+        addHint(body,"仅使用本地示例，不连接电脑，不调用模型。退出后清除模拟对话。");
+        body.addView(makeSheetRow("shield","模拟任务与审批",lastStage,v->{
+            closeSheet();
             if(!pendingApprovals.isEmpty()){reviewApprovals();return;}
-            askNotification();send.setEnabled(false);
-            stage("正在思考");
-            ui.postDelayed(()->stage("执行命令"),1000);
-            ui.postDelayed(()->{
-                send.setEnabled(true);
-                try{
-                    boolean command=getIntent().getBooleanExtra("longPreview",false);
-                    String detail=command?"echo offline-preview"+new String(new char[32]).replace("\0","\n  --example <模拟参数>"):"创建文件  ·  example.txt";
-                    acceptRequest(new JSONObject().put("id","demo").put("threadId","离线演示").put("title",command?"执行命令":"修改文件").put("detail",detail));
-                }catch(Exception ignored){}
-            },2100);
+            if (isBusy() || isReadOnly() || sending || syncingModel || selecting) { toast("请先结束当前任务或打开新对话"); return; }
+            if (input.length()>0 || !draft().files.isEmpty()) {toast("请先发送或清空当前草稿");return;}
+            askNotification();
+            demoApproval=true;
+            input.setText("创建一个示例文件，并在执行前询问我。");
+            onSendClicked();
+        }));
+        body.addView(makeSheetRow("effort","模型与思考强度",modelShort()+" · "+effortLabel(effort),v->openModelSheet(false)));
+        body.addView(makeSheetRow("settings","设置","外观与动态效果",v->openSettingsSheet()));
+        body.addView(makeSheetRow("close","退出模拟","",v->{closeSheet();exitDemo();}));
+        showSheetCard(body);
+    }
+    private void offlineRequest(String path, JSONObject body, JsonCb callback){
+        ui.post(()->{
+            if (destroyed) return;
+            try {
+                if ("/api/stop".equals(path)) {
+                    ++demoRun;
+                    resolveRequest("demo");
+                    finishDemoTurn("已停止生成。","已停止");
+                    callback.onOk(new JSONObject());
+                    return;
+                }
+                if ("/api/approvals".equals(path)) {
+                    callback.onOk(new JSONObject().put("approvals",new JSONArray(pendingApprovals.values())));
+                    return;
+                }
+                JSONObject result=offline.respond(path,body);
+                callback.onOk(result);
+                if ("/api/send".equals(path)) startDemoTurn();
+                else if ("/api/rename".equals(path) || "/api/archive".equals(path)) renderAll();
+            } catch(org.json.JSONException e){callback.onErr(e.getMessage());}
         });
-        body.addView(send,llp(MATCH,WRAP));
-        body.addView(makeSheetRow("close","退出模拟","",v->onBackPressed()));
-        container.addView(body);root.addView(container);setContentView(root);arrive(body);
+    }
+    private void startDemoTurn() throws org.json.JSONException {
+        int run=++demoRun;
+        boolean approve=demoApproval;
+        demoApproval=false;
+        stage("正在思考");
+        JSONObject trace=offline.add(curThread,"reasoning","正在整理示例内容。").put("status","inProgress");
+        renderAll();
+        ui.postDelayed(()->{
+            if (destroyed || run!=demoRun || !isBusy()) return;
+            try {
+                trace.put("status","completed");
+                if (!approve) {
+                    stage("生成回复");
+                    JSONObject answer=offline.add(curThread,"assistant","");
+                    renderMessages();
+                    streamDemo(answer,run,"这是一次**离线演示**。已在本机接收消息，电脑和模型服务均未参与。\n\n"+OfflineChat.NOTES,0);
+                    return;
+                }
+                stage("执行命令");
+                renderMessages();
+                ui.postDelayed(()->{
+                    if (destroyed || run!=demoRun || !isBusy()) return;
+                    try{
+                        boolean command=getIntent().getBooleanExtra("longPreview",false);
+                        String detail=command?"echo offline-preview"+new String(new char[32]).replace("\0","\n  --example <模拟参数>"):"创建文件  ·  example.txt";
+                        acceptRequest(new JSONObject().put("id","demo").put("threadId",currentThreadId).put("title",command?"执行命令":"修改文件").put("detail",detail));
+                    }catch(org.json.JSONException ex){throw new IllegalStateException(ex);}
+                },720);
+            } catch(org.json.JSONException ex){throw new IllegalStateException(ex);}
+        },620);
+    }
+    private void streamDemo(JSONObject item,int run,String text,int offset){
+        if (destroyed || run!=demoRun || !isBusy())return;
+        int end=Math.min(offset+2,text.length());
+        try {
+            item.put("text",text.substring(0,end));
+            lastDeltaAt=nowMs();
+            queueDelta(item);
+            if (end==text.length()) finishDemoTurn("","已完成");
+            else ui.postDelayed(()->streamDemo(item,run,text,end),32);
+        }catch(org.json.JSONException ex){throw new IllegalStateException(ex);}
+    }
+    private void finishDemoApproval(boolean allow,boolean files) {
+        if (!allow) {finishDemoTurn("已拒绝本次请求，没有执行任何操作。","已拒绝");return;}
+        stage(files?"修改文件":"执行命令");
+        final int run=demoRun;
+        ui.postDelayed(()->{if(run==demoRun)finishDemoTurn("模拟操作已完成，没有修改真实文件。","已完成");},900);
+    }
+    private void finishDemoTurn(String answer,String status){
+        if(destroyed || curThread==null)return;
+        try{
+            if(!answer.isEmpty())offline.add(curThread,"assistant",answer);
+            curThread.put("busy",false);
+            stage(status);
+            renderAll();
+            refreshThreads();
+        }catch(org.json.JSONException ex){ throw new IllegalStateException(ex); }
     }
     private void askNotification(){
+        if(getPackageName().endsWith(".studio"))return;
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED
             && !prefs.getBoolean("askedProgress",false)){
             prefs.edit().putBoolean("askedProgress",true).apply();
@@ -1147,12 +1264,20 @@ public class MainActivity extends Activity {
     }
     private void stage(String text){
         if(destroyed)return;
-        if(demoMode && demoStage!=null)demoStage.setText(text);
+        updateApprovals();
         if(!pendingApprovals.isEmpty())text="等待确认";
         if(text.equals(lastStage))return;
+        if (demoMode && (getPackageName().endsWith(".studio") || getIntent().getBooleanExtra("practice",false))) {lastStage=text;return;}
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)return;
         try{startForegroundService(new Intent(this,ProgressService.class).putExtra("state",text));lastStage=text;}
         catch(IllegalStateException | SecurityException ignored){}
+    }
+    private void updateApprovals(){
+        if (approvalShortcut==null)return;
+        boolean changed = (approvalShortcut.getVisibility()==View.VISIBLE) != !pendingApprovals.isEmpty();
+        approvalShortcut.setVisibility(pendingApprovals.isEmpty()?View.GONE:View.VISIBLE);
+        approvalShortcut.setText(pendingApprovals.size()+" 项操作等待确认");
+        if(changed && following && !home && scroll!=null)approvalShortcut.post(this::toBottom);
     }
     private void acceptRequest(JSONObject data){
         String key=value(data,"id","");
@@ -1167,11 +1292,13 @@ public class MainActivity extends Activity {
             if(item!=null && item.has("id"))pendingApprovals.put(item.optString("id"),item);
         }
         deferredRequests.retainAll(pendingApprovals.keySet());
+        updateApprovals();
         if(!pendingApprovals.containsKey(shownApproval))resolveRequest(shownApproval);
         if(!pendingApprovals.isEmpty()){stage("等待确认");promptApproval();}
     }
     private void resolveRequest(String key){
         pendingApprovals.remove(key);
+        updateApprovals();
         deferredRequests.remove(key);
         if(key.equals(shownApproval) && approvalDialog!=null){approvalDialog.dismiss(); approvalDialog=null;shownApproval="";}
         if(pendingApprovals.isEmpty() && "等待确认".equals(lastStage))stage("等待电脑更新");
@@ -1199,21 +1326,20 @@ public class MainActivity extends Activity {
         shownApproval=id;
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         FrameLayout overlay=new FrameLayout(this);
-        overlay.setBackgroundColor(dark?0x9A050611:0x59121A35);
-        LinearLayout sheet=stack(true);
-        sheet.setBackground(topRoundBg(dark?0xff1c1f2c:Color.WHITE,30));
-        sheet.setPadding(dp(24),dp(10),dp(24),dp(20));
+        overlay.setBackgroundColor(dark?0x99000000:0x55000000);
+        LinearLayout sheet=floatingSurface(26);
+        sheet.setPadding(dp(18),dp(10),dp(18),dp(18));
         View grab=new View(this);
-        grab.setBackground(roundBg(dark?0xff4a5067:0xffd9ddea,2,0));
-        LinearLayout.LayoutParams grip=llpMargin(dp(36),dp(4),0,0,0,21);
+        grab.setBackground(roundBg(cLine2,2,0));
+        LinearLayout.LayoutParams grip=llpMargin(dp(36),dp(4),0,0,0,16);
         grip.gravity=Gravity.CENTER_HORIZONTAL;
         sheet.addView(grab,grip);
         LinearLayout heading=stack(false);
-        Glyph badge=new Glyph(this,"shield",cPurple,26);
-        badge.setBackground(roundBg(dark?0xff303554:0xffefedff,16,0));
-        heading.addView(badge,llpMargin(dp(50),dp(50),0,0,14,0));
+        Glyph badge=new Glyph(this,"shield",cTx,23);
+        badge.setBackground(circleBg(cCard2,0));
+        heading.addView(badge,llpMargin(dp(40),dp(40),0,0,10,0));
         LinearLayout title=stack(true);
-        TextView action=textView(turn?"授予本轮权限吗？":sessionWrite?"授权目录写入吗？":files?"允许修改文件吗？":"允许执行命令吗？",21,cTx,true);
+        TextView action=textView(turn?"授予本轮权限？":sessionWrite?"授权目录写入？":files?"允许修改文件？":"允许执行命令？",18,cTx,true);
         if(Build.VERSION.SDK_INT>=28)action.setAccessibilityHeading(true);
         title.addView(action);
         TextView subtitle=single("会话  ·  "+session,13,cTx2,false);
@@ -1227,7 +1353,7 @@ public class MainActivity extends Activity {
         heading.addView(later,llp(dp(55),dp(48)));
         sheet.addView(heading);
         LinearLayout detail=stack(true);
-        detail.setBackground(roundBg(dark?0xff262a39:0xfff6f7fc,17,dark?0xff383f51:0xffe8eaf4));
+        detail.setBackground(roundBg(dark?0xff1f1f1f:0xfff2f3f5,14,cLine));
         detail.setPadding(dp(18),dp(15),dp(18),dp(17));
         LinearLayout caption=stack(false);
         caption.addView(new Glyph(this,files?"fileEdit":"terminal",cPurple,18),llp(dp(19),dp(19)));
@@ -1255,30 +1381,28 @@ public class MainActivity extends Activity {
         TextView hint=textView(turn?"授权仅在当前轮次有效。":sessionWrite?"在本次会话中允许写入此目录。":"授权仅对本次操作有效。",14,cTx2,false);
         sheet.addView(hint,llpMargin(MATCH,WRAP,0,0,0,20));
         LinearLayout controls=stack(false);
-        TextView refuse=approvalButton("拒绝",dark?0xff343a50:0xffeff1f8,cTx);
-        TextView allowOnce=approvalButton(turn?"允许本轮":sessionWrite?"允许本会话":"允许一次",0xff564ade,Color.WHITE);
+        TextView refuse=approvalButton("拒绝",cCard2,cRed);
+        TextView allowOnce=approvalButton(turn?"允许本轮":sessionWrite?"允许本会话":"允许一次",cTx,cBg);
         controls.addView(refuse,new LinearLayout.LayoutParams(0,WRAP,1f));
         controls.addView(new Space(this),llp(dp(12),1));
         controls.addView(allowOnce,new LinearLayout.LayoutParams(0,WRAP,1.42f));
         sheet.addView(controls);
-        overlay.addView(sheet,flp(Math.min(dp(580),getResources().getDisplayMetrics().widthPixels),WRAP,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
+        overlay.addView(sheet,overlayBounds(500));
         dialog.setContentView(overlay);
         Window window=dialog.getWindow();
-        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        prepareOverlay(window);
         dialog.setOnCancelListener(d->{
             if(approvalDialog==dialog){
                 deferredRequests.add(id);
                 shownApproval="";approvalDialog=null;
                 ui.post(this::promptApproval);
-                if(demoMode)demoStage.setText("等待确认  ·  点此继续");
-                else toast("可在「设置 → 等待确认」继续处理");
+                updateApprovals();
             }
         });
         View.OnClickListener choose=v->{
             if(approvalDialog!=dialog || !pendingApprovals.containsKey(id))return;
             boolean allow=v==allowOnce;
-            if(demoMode){resolveRequest(id);stage(allow?(files?"修改文件":"执行命令"):"已拒绝");if(allow)ui.postDelayed(()->stage("已完成"),900);return;}
+            if(demoMode){resolveRequest(id);finishDemoApproval(allow,files);return;}
             refuse.setEnabled(false);allowOnce.setEnabled(false);later.setEnabled(false);
             dialog.setCancelable(false);
             hint.setText("正在同步到电脑…");
@@ -1297,7 +1421,7 @@ public class MainActivity extends Activity {
         allowOnce.setOnClickListener(choose);refuse.setOnClickListener(choose);
         dialog.show();
         window.setLayout(MATCH,MATCH);
-        SystemBars.apply(window,dark,dark?0xff0b0d17:0xffa9afba,dark?0xff1c1f2c:Color.WHITE);
+        SystemBars.apply(window,dark,dark?0xff0d0d0d:0xffaaaaaa,dark?0xff0d0d0d:0xffaaaaaa);
         arrive(sheet);
     }
     private String sessionTitle(JSONObject req){
@@ -1307,7 +1431,7 @@ public class MainActivity extends Activity {
         TextView button=textView(name,16,fg,true);
         button.setGravity(Gravity.CENTER);
         button.setMinHeight(dp(54));button.setPadding(dp(8),dp(11),dp(8),dp(11));
-        button.setBackground(touch(bg,16));button.setFocusable(true);
+        button.setBackground(touch(bg,28));button.setFocusable(true);
         button.setFilterTouchesWhenObscured(true);
         return button;
     }
@@ -1321,17 +1445,16 @@ public class MainActivity extends Activity {
     private void showWelcome(String err) {
         applySystemBars();
         root = new FrameLayout(this);
-        root.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-            dark ? new int[]{0xff232344,0xff13141d,0xff121212} : new int[]{0xffe7e7ff,0xfff8faff,0xffffffff}));
+        root.setBackgroundColor(cBg);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(28), dp(20), dp(28), dp(28));
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.mipmap.ic_launcher);
-        icon.setLayoutParams(llp(dp(88), dp(88)));
+        icon.setLayoutParams(llp(dp(68), dp(68)));
         box.addView(icon);
-        TextView title = textView(appName, 30, cTx, true);
+        TextView title = textView(appName, 27, cTx, true);
         title.setGravity(Gravity.CENTER);
         title.setLayoutParams(llpMargin(WRAP, WRAP, 0, 18, 0, 0));
         box.addView(title);
@@ -1345,14 +1468,14 @@ public class MainActivity extends Activity {
             e.setLayoutParams(llpMargin(WRAP, WRAP, 0, 18, 0, 0));
             box.addView(e);
         }
-        TextView link = textView("扫码连接电脑", 16, Color.WHITE, true);
+        TextView link = textView("扫码连接电脑", 16, cBg, true);
         link.setGravity(Gravity.CENTER);
-        link.setBackground(roundBg(0xFF5549DF, 17, 0));
+        link.setBackground(touch(cTx, 26));
         link.setOnClickListener(v -> startScan());
         box.addView(link, llpMargin(Math.min(dp(310), getResources().getDisplayMetrics().widthPixels - dp(56)), dp(52), 0, 32, 0, 0));
         TextView scan = textView("粘贴连接码", 15, cTx, false);
         scan.setGravity(Gravity.CENTER);
-        scan.setBackground(roundBg(cCard, 17, cLine2));
+        scan.setBackground(roundBg(cCard, 26, cLine2));
         scan.setLayoutParams(llpMargin(link.getLayoutParams().width, dp(52), 0, 12, 0, 0));
         scan.setOnClickListener(v -> openPairing(null));
         box.addView(scan);
@@ -1365,7 +1488,7 @@ public class MainActivity extends Activity {
         help.setMinHeight(dp(48));
         help.setOnClickListener(v -> PairingActivity.showComputerHelp(this, dark));
         box.addView(help, llp(WRAP, WRAP));
-        TextView demo=textView("体验离线模拟",15,cPurple,true);
+        TextView demo=textView("体验离线模拟",15,cGreen,true);
         demo.setGravity(Gravity.CENTER); demo.setOnClickListener(v->practice());
         box.addView(demo,llp(MATCH,dp(48)));
         TextView about=textView("关于与许可",13,cTx3,false);
@@ -1393,17 +1516,26 @@ public class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
-        if (!"system".equals(themeMode) || dark == "dark".equals(effectiveTheme())) return;
+        boolean changeTheme = "system".equals(themeMode) && dark != "dark".equals(effectiveTheme());
+        if (!changeTheme) {
+            if (input != null) adaptLayout(getResources().getDisplayMetrics().widthPixels);
+            applySystemBars();
+            return;
+        }
         closeSheet();
         if (input != null) rebuildThemedUi();
         else { applyColorSet(); showWelcome(null); }
     }
 
     private void buildUi() {
+        messageRows.clear();
         applyColorSet();
         applySystemBars();
         root = new FrameLayout(this);
         root.setBackgroundColor(cBg);
+        wide = false;
+        sidebarPinned = false;
+        chatWidth = 0;
         mainCol = new LinearLayout(this);
         mainCol.setOrientation(LinearLayout.VERTICAL);
         mainCol.setClipChildren(false);
@@ -1414,40 +1546,51 @@ public class MainActivity extends Activity {
         root.setFocusableInTouchMode(true);
         root.requestFocus();
         LinearLayout header = stack(false);
-        header.setPadding(dp(10), dp(5), dp(10), dp(5));
-        Glyph menu = action("menu", "打开侧边栏", v -> openDrawer());
-        menu.setBackground(touch(cCard2, 24));
-        header.addView(menu);
+        header.setPadding(dp(6), dp(4), dp(8), dp(4));
+        menuButton = action("menu", "打开侧边栏", v -> openDrawer());
+        header.addView(menuButton);
         toolbarTitle = stack(true);
-        toolbarTitle.setGravity(Gravity.CENTER);
+        toolbarTitle.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        toolbarTitle.setPadding(dp(6),0,dp(4),0);
         toolbarTitle.setMinimumHeight(dp(48));
         toolbarTitle.setBackground(touch(0, 18));
         toolbarTitle.setOnClickListener(v -> openModelSheet(false));
         toolbarTitle.setContentDescription("选择模型和思考强度");
         LinearLayout brand = stack(false);
-        brand.setGravity(Gravity.CENTER);
-        tvTopTitle = single(appName, 17, cTx, true);
-        tvTopTitle.setMaxWidth(Math.min(dp(230), getResources().getDisplayMetrics().widthPixels - dp(200)));
-        brand.addView(tvTopTitle);
+        tvTopTitle = single(appName, 18, cTx, true);
+        brand.addView(tvTopTitle, new LinearLayout.LayoutParams(WRAP, WRAP, 1f));
         brand.addView(new Glyph(this, "down", cTx3, 14), llpMargin(dp(18), dp(18), 3, 0, 0, 0));
         toolbarTitle.addView(brand, llp(WRAP, WRAP));
         tvTopSub = single("正在连接", 12, cTx3, false);
         toolbarTitle.addView(tvTopSub, llp(WRAP, WRAP));
         header.addView(toolbarTitle, grow());
+        if (demoMode) {
+            TextView badge = single("离线模拟", 12, cGreen, false);
+            badge.setBackground(touch(dark ? 0xff1e3a32 : 0xffe6f6ee, 16));
+            badge.setPadding(dp(10),dp(5),dp(10),dp(5));
+            badge.setOnClickListener(v -> demoOptions());
+            header.addView(badge, llpMargin(WRAP,WRAP,2,0,4,0));
+        }
         newButton = action("compose", "新建对话", v -> newThread());
         header.addView(newButton);
         optionsButton = action("more", "对话选项", v -> openMoreSheet());
         header.addView(optionsButton);
         profile = textView("我", 15, Color.WHITE, true);
         profile.setGravity(Gravity.CENTER);
-        profile.setBackground(touch(dark ? 0xFF4859A5 : 0xFF4459AC, 24));
+        profile.setBackground(touch(0xFF157B68, 24));
         profile.setContentDescription("个人资料与设置");
         profile.setOnClickListener(v -> openSettingsSheet());
-        header.addView(profile, llp(dp(48), dp(48)));
+        header.addView(profile, llpMargin(dp(34), dp(34), 6,0,6,0));
         mainCol.addView(header, llp(MATCH, WRAP));
         busyBar = buildBusyBar();
         busyBar.setVisibility(View.GONE);
         mainCol.addView(busyBar, llp(MATCH, WRAP));
+        approvalShortcut = single("",14,cTx,true);
+        approvalShortcut.setGravity(Gravity.CENTER);
+        approvalShortcut.setBackground(touch(cCard2,12));
+        approvalShortcut.setOnClickListener(v -> reviewApprovals());
+        mainCol.addView(approvalShortcut,llpMargin(MATCH,dp(44),16,0,16,4));
+        updateApprovals();
         chatStage = new FrameLayout(this);
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -1466,7 +1609,8 @@ public class MainActivity extends Activity {
         chatStage.addView(jumpLatest, jump);
         scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
             if (home) return;
-            following = msgBox.getHeight() - (y + scroll.getHeight()) < dp(80);
+            invalidateGlass();
+            following = scrollEnd() - y < dp(64);
             jumpLatest.setVisibility(following ? View.GONE : View.VISIBLE);
         });
         mainCol.addView(chatStage, new LinearLayout.LayoutParams(MATCH, 0, 1f));
@@ -1474,11 +1618,13 @@ public class MainActivity extends Activity {
         composer.setGravity(Gravity.CENTER_HORIZONTAL);
         composer.setClipChildren(false);
         composer.setClipToPadding(false);
-        composer.setPadding(dp(15), dp(10), dp(15), dp(12));
-        composeCard = stack(true);
-        composeCard.setBackground(roundBg(dark ? 0xFF292929 : Color.WHITE, 29, dark ? 0 : cLine));
+        composer.setPadding(dp(13), dp(8), dp(13), dp(10));
+        composer.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{cBg & 0x00ffffff,cBg & 0xafffffff,cBg,cBg}));
+        composeCard = floatingSurface(27);
+        composeCard.setClickable(true);
         composeCard.setElevation(dp(dark ? 1 : 3));
-        composeCard.setPadding(dp(6), dp(5), dp(6), dp(5));
+        composeCard.setPadding(dp(5), dp(3), dp(5), dp(4));
         fileRail = new HorizontalScrollView(this);
         fileRail.setHorizontalScrollBarEnabled(false);
         attachmentRow = stack(false);
@@ -1486,8 +1632,7 @@ public class MainActivity extends Activity {
         fileRail.setVisibility(View.GONE);
         composeCard.addView(fileRail, llp(MATCH, WRAP));
         inputs = stack(false);
-        inputs.setGravity(Gravity.BOTTOM);
-        inputs.addView(action("add", "添加文件与工具", v -> openPlusSheet()));
+        inputs.setGravity(Gravity.CENTER_VERTICAL);
         input = new EditText(this);
         input.setHint("有问题，尽管问");
         input.setContentDescription("输入消息");
@@ -1500,61 +1645,67 @@ public class MainActivity extends Activity {
         input.setMaxLines(5);
         input.setMinHeight(dp(48));
         input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        input.setPadding(dp(2), dp(9), dp(2), dp(9));
+        input.setPadding(dp(14), dp(11), dp(6), dp(7));
+        input.setOnKeyListener((v,key,event) -> {
+            if (key != KeyEvent.KEYCODE_ENTER || event.isShiftPressed() || event.getDeviceId() < 0) return false;
+            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0
+                    && !isBusy() && tvSend.isEnabled() && (input.length()>0 || !draft().files.isEmpty())) onSendClicked();
+            return true;
+        });
         input.setOnFocusChangeListener((v, focused) -> setComposing(focused));
         input.setOnClickListener(v -> setComposing(true));
         onChanged(input, () -> { draft().text = input.getText().toString(); updateSendButton(); });
         inputs.addView(input, grow());
-        mic = action("mic", "语音输入", v -> startVoice());
-        inputs.addView(mic);
-        tvSend = action("voice", "语音输入", v -> onSendClicked());
-        inputs.addView(tvSend);
+        expandButton = action("expand", "展开输入框", v -> expandDraft());
+        expandButton.setIcon("expand", cTx3, 0);
+        inputs.addView(expandButton);
         composeCard.addView(inputs, llp(MATCH, WRAP));
         composeTools = stack(false);
-        composeTools.setPadding(dp(6), 0, dp(2), 0);
-        composerModel = single("", 14, cTx, true);
-        composerModel.setGravity(Gravity.CENTER_VERTICAL);
-        composerModel.setPadding(dp(10), 0, dp(6), 0);
-        composerModel.setBackground(touch(0, 24));
-        composerModel.setOnClickListener(v -> openModelSheet(false));
-        composerModel.setContentDescription("选择模型");
-        int toolSpace = Math.min(dp(560), getResources().getDisplayMetrics().widthPixels - dp(30)) - dp(70);
-        composerModel.setMaxWidth(Math.min(dp(164), toolSpace / 2));
-        composeTools.addView(composerModel, llp(WRAP, dp(48)));
-        composerEffort = single("", 13, cPurple, false);
-        composerEffort.setPadding(dp(9), 0, dp(9), 0);
-        composerEffort.setGravity(Gravity.CENTER);
-        composerEffort.setBackground(touch(0, 20));
-        composerEffort.setContentDescription("思考强度");
-        composerEffort.setOnClickListener(v -> openModelSheet(true));
-        composerEffort.setMaxWidth(Math.min(dp(148), toolSpace / 2));
-        composeTools.addView(composerEffort, llp(WRAP, dp(48)));
-        composeTools.addView(new Space(this), grow());
-        composeTools.addView(action("expand", "展开输入框", v -> expandDraft()));
+        composeTools.addView(action("add", "添加文件与工具", v -> openPlusSheet()));
+        mic = action("mic", "语音输入", v -> startVoice());
+        inputs.addView(mic, inputs.getChildCount()-1, llp(dp(42),dp(48)));
+        FrameLayout pillSlot = new FrameLayout(this);
+        modelPill = stack(false);
+        modelPill.setOnClickListener(v -> openModelSheet(true));
+        modelPill.setBackground(touch(dark ? 0xff444448 : 0xffeff0f2, 22));
+        modelPill.setPadding(dp(11),0,dp(11),0);
+        modelPill.setFocusable(true);
+        composerModel = single("", 13.5f, cTx, false);
+        composerEffort = single("", 13.5f, cTx, false);
+        composerEffort.setPadding(dp(5),0,0,0);
+        modelPill.addView(composerModel,new LinearLayout.LayoutParams(WRAP,WRAP,1));
+        modelPill.addView(composerEffort,llp(WRAP,WRAP));
+        pillSlot.addView(modelPill,flp(WRAP,Math.max(dp(35),sp(23)),Gravity.END | Gravity.CENTER_VERTICAL));
+        composeTools.addView(pillSlot,new LinearLayout.LayoutParams(0,Math.max(dp(48),sp(25)),1));
+        tvSend = action("send", "发送消息", v -> onSendClicked());
+        composeTools.addView(tvSend,llpMargin(dp(48),dp(48),4,0,0,0));
         composeCard.addView(composeTools, llp(MATCH, WRAP));
-        composer.addView(composeCard, llp(Math.min(dp(560), getResources().getDisplayMetrics().widthPixels - dp(30)), WRAP));
+        composer.addView(composeCard, llp(MATCH, WRAP));
         tvNote = textView("", 11.5f, cTx3, false);
         tvNote.setGravity(Gravity.CENTER);
         composer.addView(tvNote, llpMargin(MATCH, WRAP, 0, 6, 0, 0));
         mainCol.addView(composer, llp(MATCH, WRAP));
+        composer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (v == composer) { alignComposer(); invalidateGlass(); }
+        });
+        msgBox.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> invalidateGlass());
         homeIntro = stack(true);
         homeIntro.setGravity(Gravity.CENTER_HORIZONTAL);
         promptRow = stack(false);
         promptRow.setGravity(Gravity.CENTER);
-        homeIntro.addView(promptRow, llp(MATCH, WRAP));
+        HorizontalScrollView prompts = new HorizontalScrollView(this);
+        prompts.setHorizontalScrollBarEnabled(false);
+        prompts.addView(promptRow, new HorizontalScrollView.LayoutParams(WRAP, WRAP));
+        homeIntro.addView(prompts, llp(WRAP, WRAP));
         mainCol.addView(homeIntro, new LinearLayout.LayoutParams(MATCH, 0, .82f));
         homeNav = stack(true);
         homeNav.setClipChildren(false);
         homeNav.setClipToPadding(false);
         homeNav.setGravity(Gravity.CENTER_HORIZONTAL);
-        homeNav.setPadding(dp(10), dp(7), dp(10), dp(14));
+        homeNav.setPadding(0,0,0,dp(4));
         navContainer = stack(false);
-        navContainer.setPadding(dp(5), dp(5), dp(5), dp(5));
-        navContainer.setBackground(roundBg(dark ? 0xFF242424 : cCard, 36, cLine));
-        navContainer.setElevation(dp(3));
         navContainer.setGravity(Gravity.CENTER);
         homeNav.addView(navContainer, llp(WRAP, WRAP));
-        mainCol.addView(homeNav, llp(MATCH, WRAP));
         readShortcuts();
         rebuildNav();
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
@@ -1562,16 +1713,17 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= 30) {
                 boolean shown = insets.isVisible(android.view.WindowInsets.Type.ime());
                 if (keyboardShown && !shown && input.hasFocus() && sheetDlg == null && hasWindowFocus()) input.clearFocus();
-                keyboardShown = shown;
+                if (shown != keyboardShown) { keyboardShown = shown; updateHome(); }
             }
             return v.onApplyWindowInsets(insets);
         });
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
             if (v != root) return;
+            if (r-l != or-ol) adaptLayout(r-l);
             if (Build.VERSION.SDK_INT < 30) {
                 boolean shown = getResources().getDisplayMetrics().heightPixels - (b - t) > dp(150);
                 if (keyboardShown && !shown && input.hasFocus() && sheetDlg == null) input.clearFocus();
-                keyboardShown = shown;
+                if (shown != keyboardShown) { keyboardShown = shown; updateHome(); }
             }
             sizeInput();
             if (keyboardShown && !home && following) toBottom();
@@ -1580,7 +1732,7 @@ public class MainActivity extends Activity {
 
         // 抽屉遮罩与抽屉
         scrim = new View(this);
-        scrim.setBackgroundColor(0x88000000);
+        scrim.setBackgroundColor(dark ? 0x88000000 : 0x47000000);
         scrim.setVisibility(View.GONE);
         scrim.setOnClickListener(v -> closeDrawer());
         root.addView(scrim, new FrameLayout.LayoutParams(MATCH, MATCH));
@@ -1601,7 +1753,48 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         root.requestFocus();
+        adaptLayout(getResources().getDisplayMetrics().widthPixels);
         renderAll();
+    }
+
+    private void adaptLayout(int width) {
+        if (width <= 0 || drawer == null) return;
+        boolean desktop = width >= dp(800) || width >= dp(620) && getResources().getConfiguration().screenHeightDp <= 450;
+        if (wide != desktop || chatWidth == 0) {
+            drawerOpen = false;
+            wide = desktop;
+            sidebarPinned = wide && !prefs.getBoolean("sidebarCollapsed", false);
+            drawer.animate().cancel();
+            scrim.animate().cancel();
+            mainCol.animate().cancel();
+            mainCol.setTranslationX(0); mainCol.setScaleX(1); mainCol.setScaleY(1);
+            drawer.setTranslationX(0);
+            drawer.setVisibility(sidebarPinned ? View.VISIBLE : View.GONE);
+            scrim.setVisibility(View.GONE);
+            if (!pageOpen) mainCol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            if (sidebarPinned) renderDrawerList();
+        }
+        int panel = wide ? Math.min(dp(268), (int)(width*.36f)) : Math.min(dp(344), (int)(width*.87f));
+        FrameLayout.LayoutParams side = (FrameLayout.LayoutParams)drawer.getLayoutParams();
+        if (side.width != panel) { side.width=panel; drawer.setLayoutParams(side); }
+        int offset = sidebarPinned ? panel : 0;
+        FrameLayout.LayoutParams main = (FrameLayout.LayoutParams)mainCol.getLayoutParams();
+        if (main.leftMargin != offset) { main.leftMargin=offset; mainCol.setLayoutParams(main); }
+        chatWidth = width - offset;
+        menuButton.setVisibility(sidebarPinned ? View.GONE : View.VISIBLE);
+        menuButton.setIcon(wide ? "sidebar":"menu", cTx, 0);
+        composerEffort.setMaxWidth(Math.max(dp(72),(chatWidth-dp(155))*2/3));
+        int gutter = Math.max(dp(13), (chatWidth-dp(740))/2);
+        composer.setPadding(gutter,dp(8),gutter,dp(10));
+        int textGutter = Math.max(dp(20), (chatWidth-dp(704))/2);
+        msgBox.setPadding(textGutter,dp(10),textGutter,dp(12));
+        boolean shortPanel = wide && getResources().getConfiguration().screenHeightDp <= 450;
+        for(int i=0; i<drawerShortcuts.getChildCount()-1;i++){
+            View child=drawerShortcuts.getChildAt(i);
+            child.setVisibility(shortPanel && i>0 && i<3 ? View.GONE : View.VISIBLE);
+        }
+        updateHeader();
+        updateHome();
     }
 
     private View buildBusyBar() {
@@ -1622,8 +1815,34 @@ public class MainActivity extends Activity {
         return bar;
     }
 
+    private void invalidateGlass() {
+        if (composeCard instanceof GlassSurface && !home) ((GlassSurface)composeCard).contentChanged();
+        if (modelPopover != null && modelPopover.panel instanceof GlassSurface)
+            ((GlassSurface)modelPopover.panel).contentChanged();
+    }
+    private void alignComposer() {
+        if (composer == null || composeCard == null) return;
+        int overlap = home || isReadOnly() || glassMode == 2 ? 0 : composer.getHeight();
+        if (composeCard instanceof GlassSurface) ((GlassSurface)composeCard).over(overlap > 0 ? msgBox : null);
+        LinearLayout.LayoutParams layout = (LinearLayout.LayoutParams)composer.getLayoutParams();
+        if (layout.topMargin == -overlap) return;
+        layout.topMargin = -overlap;
+        composer.setLayoutParams(layout);
+        scroll.setPadding(0,0,0,overlap);
+        FrameLayout.LayoutParams jump = (FrameLayout.LayoutParams)jumpLatest.getLayoutParams();
+        jump.bottomMargin = dp(8)+overlap;
+        jumpLatest.setLayoutParams(jump);
+        if (following && !home) toBottom();
+    }
+    private int scrollEnd() {
+        return Math.max(0,msgBox.getHeight()+scroll.getPaddingBottom()-scroll.getHeight());
+    }
+    private final Runnable followLatest = () -> {
+        if (following && !home && scroll != null) scroll.scrollTo(0,scrollEnd());
+    };
     private void toBottom() {
-        scroll.post(() -> { if (following && !home) scroll.scrollTo(0, Math.max(0, msgBox.getHeight() - scroll.getHeight())); });
+        scroll.removeCallbacks(followLatest);
+        scroll.post(followLatest);
     }
 
     private void sizeInput() {
@@ -1637,12 +1856,10 @@ public class MainActivity extends Activity {
         if (input.getMaxLines() != lines) input.setMaxLines(lines);
     }
     private void fitGreeting() {
-        if (!home || tvEmptyTitle == null || emptyIcon == null) return;
+        if (!home || tvEmptyTitle == null) return;
         int available = chatStage.getHeight() - msgBox.getPaddingTop() - msgBox.getPaddingBottom();
         int title = tvEmptyTitle.getLineHeight() * Math.max(1, tvEmptyTitle.getLineCount()) + dp(25);
-        boolean logo = available >= title + dp(63);
-        boolean project = !composing && !cwd.isEmpty() && available >= title + dp(38) + (logo ? dp(63) : 0);
-        emptyIcon.setVisibility(logo ? View.VISIBLE : View.GONE);
+        boolean project = !composing && !cwd.isEmpty() && available >= title + dp(38);
         tvEmptySub.setVisibility(project ? View.VISIBLE : View.GONE);
         tvEmptyTitle.setVisibility(available < title ? View.INVISIBLE : View.VISIBLE);
     }
@@ -1654,13 +1871,12 @@ public class MainActivity extends Activity {
 
     private void updateHome() {
         if (homeNav == null) return;
-        boolean idle = home && !composing;
+        boolean idle = home && !keyboardShown;
         homeIntro.setVisibility(idle ? View.VISIBLE : View.GONE);
-        homeNav.setVisibility(idle ? View.VISIBLE : View.GONE);
-        profile.setVisibility(home ? View.VISIBLE : View.GONE);
+        profile.setVisibility(home && !sidebarPinned && !demoMode ? View.VISIBLE : View.GONE);
         optionsButton.setVisibility(home ? View.GONE : View.VISIBLE);
-        newButton.setVisibility(home ? View.GONE : View.VISIBLE);
-        composeTools.setVisibility((composing || !home) && !isReadOnly() ? View.VISIBLE : View.GONE);
+        newButton.setVisibility(!sidebarPinned && !home ? View.VISIBLE : View.GONE);
+        composeTools.setVisibility(!isReadOnly() ? View.VISIBLE : View.GONE);
         tvNote.setVisibility(!home || !online || !ready ? View.VISIBLE : View.GONE);
         msgBox.setGravity(home ? Gravity.CENTER_HORIZONTAL | (idle ? Gravity.BOTTOM : Gravity.CENTER_VERTICAL) : Gravity.TOP);
         if (home) {
@@ -1668,6 +1884,7 @@ public class MainActivity extends Activity {
             fitGreeting();
         }
         updateSendButton();
+        alignComposer();
     }
 
     private void expandDraft() {
@@ -1708,14 +1925,14 @@ public class MainActivity extends Activity {
         prefs.edit().putString("home.shortcuts", TextUtils.join(",", shortcuts)).apply();
         rebuildNav();
         if (browseMore) showDestinations();
-        toast(removed ? "已从底栏移除" : "已固定到底栏");
+        toast(removed ? "已从侧栏移除" : "已固定到侧栏");
     }
     private void rebuildNav() {
         navContainer.removeAllViews();
-        navItem("home", "首页", true, v -> { hideKeyboard(); setComposing(false); });
         for (String id : shortcuts) for (String[] d : DESTINATIONS) if (id.equals(d[0]))
             navItem(id, d[1], false, v -> destination(id));
         navItem("grid", "更多", false, v -> showDestinations());
+        homeNav.setVisibility(shortcuts.isEmpty() ? View.GONE : View.VISIBLE);
     }
     private void navItem(String id, String label, boolean selected, View.OnClickListener click) {
         LinearLayout tab = stack(true);
@@ -1731,7 +1948,7 @@ public class MainActivity extends Activity {
         tab.addView(caption, llp(MATCH, WRAP));
         tab.setOnClickListener(click);
         if (shortcuts.contains(id)) tab.setOnLongClickListener(v -> { toggleShortcut(id); return true; });
-        int width = Math.min(dp(90), (getResources().getDisplayMetrics().widthPixels - dp(34)) / (shortcuts.size() + 2));
+        int width = Math.min(dp(77), (getResources().getDisplayMetrics().widthPixels - dp(70)) / (shortcuts.size() + 1));
         int height = Math.max(dp(56), dp(36) + caption.getLineHeight());
         navContainer.addView(tab, llp(width, height));
     }
@@ -1771,7 +1988,7 @@ public class MainActivity extends Activity {
             }
             card.addView(row, llp(MATCH, WRAP));
         }
-        addHint(card, "长按工具可固定到底栏，最多两项。再次长按即可移除。");
+        addHint(card, "长按工具可固定到侧栏，最多两项。再次长按即可移除。");
         card.addView(makeSheetRow("more", "对话选项", "新建对话、刷新连接或更换电脑", v -> openMoreSheet()));
         showSheetCard(card);
         browseMore = true;
@@ -1802,20 +2019,8 @@ public class MainActivity extends Activity {
         return field;
     }
 
-    private void tabs(LinearLayout host, String[] labels, int chosen, java.util.function.IntConsumer change) {
-        host.removeAllViews();
-        host.setBackground(roundBg(cCard2, 24, 0));
-        host.setPadding(dp(3), dp(3), dp(3), dp(3));
-        for (int i = 0; i < labels.length; ++i) {
-            final int index = i;
-            boolean selected = i == chosen;
-            TextView tab = single(labels[i], 14, selected ? cTx : cTx2, selected);
-            tab.setGravity(Gravity.CENTER);
-            tab.setSelected(selected);
-            tab.setBackground(touch(selected ? (dark ? 0xFF484848 : Color.WHITE) : 0, 22));
-            tab.setOnClickListener(v -> change.accept(index));
-            host.addView(tab, new LinearLayout.LayoutParams(0, dp(44), 1));
-        }
+    private GlassTabs tabs(String[] labels, int chosen, java.util.function.IntConsumer change) {
+        return new GlassTabs(this,labels,chosen,dark,glassMode,reduceMotion,change);
     }
 
     private LinearLayout buildDrawer() {
@@ -1831,8 +2036,7 @@ public class MainActivity extends Activity {
         top.addView(icon, llpMargin(dp(32), dp(32), 0, 0, 8, 0));
         tvBrand = single(appName, 18, cTx, true);
         top.addView(tvBrand, grow());
-        top.addView(action("compose", "新建对话", v -> newThread()));
-        top.addView(action("close", "关闭侧边栏", v -> closeDrawer()));
+        top.addView(action("sidebar", "收起侧边栏", v -> { if (wide) pinSidebar(false); else closeDrawer(); }));
         d.addView(top, llp(MATCH, dp(54)));
         drawerShortcuts = stack(true);
         drawerScroll = new ScrollView(this);
@@ -1840,13 +2044,19 @@ public class MainActivity extends Activity {
             drawerShortcuts.setVisibility(searchThreads.length() == 0 ? View.VISIBLE : View.GONE);
             renderDrawerList(); drawerScroll.scrollTo(0, 0);
         });
+        drawerShortcuts.addView(makeDrawerRow("compose", "新建对话", v -> newThread()));
         drawerShortcuts.addView(makeDrawerRow("library", "资料库", v -> openLibraryPage()));
         drawerShortcuts.addView(makeDrawerRow("folder", "项目", v -> openProjectsPage()));
-        d.addView(drawerShortcuts, llp(MATCH, WRAP));
+        drawerShortcuts.addView(makeDrawerRow("grid", "更多工具", v -> showDestinations()));
+        drawerShortcuts.addView(homeNav,llp(MATCH,WRAP));
         drawerTabs = stack(false);
-        d.addView(drawerTabs, llpMargin(MATCH, WRAP, 0, 8, 0, 6));
         drawerList = stack(true);
-        drawerScroll.addView(drawerList, new ScrollView.LayoutParams(MATCH, WRAP));
+        LinearLayout content = stack(true);
+        content.addView(drawerShortcuts,llp(MATCH,WRAP));
+        content.addView(drawerTabs,llpMargin(MATCH,WRAP,0,8,0,5));
+        content.addView(drawerList,llp(MATCH,WRAP));
+        drawerScroll.addView(content, new ScrollView.LayoutParams(MATCH, WRAP));
+        drawerScroll.setVerticalScrollBarEnabled(false);
         d.addView(drawerScroll, new LinearLayout.LayoutParams(MATCH, 0, 1f));
         View separator = new View(this); separator.setBackgroundColor(cLine);
         d.addView(separator, llp(MATCH, 1));
@@ -1857,7 +2067,7 @@ public class MainActivity extends Activity {
         foot.setOnClickListener(v -> { closeDrawer(); openSettingsSheet(); });
         tvDrawerAvatar = textView("我", 15, Color.WHITE, true);
         tvDrawerAvatar.setGravity(Gravity.CENTER);
-        tvDrawerAvatar.setBackground(circleBg(0xFF4859A5, 0));
+        tvDrawerAvatar.setBackground(circleBg(0xFF157B68, 0));
         foot.addView(tvDrawerAvatar, llp(dp(38), dp(38)));
         LinearLayout acct = stack(true);
         acct.setPadding(dp(12), 0, dp(6), 0);
@@ -1884,10 +2094,11 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (modelPopover != null) return super.dispatchTouchEvent(event);
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             gestureX = event.getX(); gestureY = event.getY();
-            swipeCandidate = drawer != null && !pageOpen && !composing && (drawerOpen || gestureX <= dp(32));
+            swipeCandidate = drawer != null && !pageOpen && !composing && !wide && (drawerOpen || gestureX <= dp(32));
         } else if (action == MotionEvent.ACTION_MOVE && swipeCandidate) {
             float dx = event.getX() - gestureX, dy = Math.abs(event.getY() - gestureY);
             if (dy > dp(24) || event.getPointerCount() != 1) swipeCandidate = false;
@@ -1903,10 +2114,30 @@ public class MainActivity extends Activity {
         return super.dispatchTouchEvent(event);
     }
 
+    private void pinSidebar(boolean pinned) {
+        sidebarPinned = pinned;
+        prefs.edit().putBoolean("sidebarCollapsed",!pinned).apply();
+        drawer.animate().cancel();
+        drawer.setVisibility(View.VISIBLE);
+        adaptLayout(root.getWidth());
+        if (pinned) {
+            renderDrawerList();
+            drawer.setTranslationX(-drawer.getLayoutParams().width);
+        }
+        drawer.animate().translationX(pinned ? 0 : -drawer.getLayoutParams().width)
+                .setDuration(reduceMotion?0:300).setInterpolator(EASE)
+                .withEndAction(() -> { if (!sidebarPinned && !drawerOpen) drawer.setVisibility(View.GONE); }).start();
+        mainCol.setTranslationX((pinned?-1:1)*dp(72));
+        mainCol.animate().translationX(0).setDuration(reduceMotion?0:320).setInterpolator(EASE).start();
+    }
     private void openDrawer() {
         if (drawer == null || drawerOpen) return;
         hideKeyboard();
-        searchThreads.setText("");
+        if (searchThreads.length() > 0) searchThreads.setText("");
+        if (wide) {
+            if (!sidebarPinned) pinSidebar(true); else renderDrawerList();
+            return;
+        }
         renderDrawerList();
         refreshThreads();
         drawerOpen = true;
@@ -1914,10 +2145,11 @@ public class MainActivity extends Activity {
         drawer.setVisibility(View.VISIBLE);
         drawer.requestFocus();
         drawer.setTranslationX(-drawer.getLayoutParams().width);
-        drawer.animate().translationX(0).setDuration(200).start();
+        drawer.animate().translationX(0).setDuration(reduceMotion?0:320).setInterpolator(EASE).start();
+        if (!reduceMotion) mainCol.animate().translationX(dp(22)).scaleX(.975f).scaleY(.975f).setDuration(310).setInterpolator(EASE).start();
         scrim.setVisibility(View.VISIBLE);
         scrim.setAlpha(0f);
-        scrim.animate().alpha(1f).setDuration(200).start();
+        scrim.animate().alpha(1f).setDuration(reduceMotion?0:240).setInterpolator(EASE).start();
     }
 
     private void closeDrawer() {
@@ -1926,16 +2158,22 @@ public class MainActivity extends Activity {
         drawerOpen = false;
         showArchived = false;
         if (!pageOpen) mainCol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-        drawer.animate().translationX(-drawer.getLayoutParams().width).setDuration(180).withEndAction(() -> { if (!drawerOpen) drawer.setVisibility(View.GONE); }).start();
-        scrim.animate().alpha(0f).setDuration(180).withEndAction(() -> { if (!drawerOpen) scrim.setVisibility(View.GONE); }).start();
+        mainCol.animate().translationX(0).scaleX(1).scaleY(1).setDuration(reduceMotion?0:280).setInterpolator(EASE).start();
+        drawer.animate().translationX(-drawer.getLayoutParams().width).setDuration(reduceMotion?0:240).setInterpolator(EASE).withEndAction(() -> { if (!drawerOpen && !sidebarPinned) drawer.setVisibility(View.GONE); }).start();
+        scrim.animate().alpha(0f).setDuration(reduceMotion?0:240).setInterpolator(EASE).withEndAction(() -> { if (!drawerOpen) scrim.setVisibility(View.GONE); }).start();
     }
 
     private void renderDrawerList() {
         if (drawerList == null) return;
         drawerList.removeAllViews();
-        tabs(drawerTabs, new String[]{"聊天", "已归档"}, showArchived ? 1 : 0, index -> {
-            showArchived = index == 1; renderDrawerList(); arrive(drawerList); drawerScroll.scrollTo(0, 0);
-        });
+        drawerTabs.removeAllViews();
+        drawerTabs.setPadding(dp(11),0,dp(4),0);
+        drawerTabs.addView(single(showArchived ? "已归档" : "最近对话",13,cTx3,true),grow());
+        TextView toggle=single(showArchived?"返回对话":"归档",13,cTx2,false);
+        toggle.setGravity(Gravity.CENTER);
+        toggle.setBackground(touch(0,12));
+        toggle.setOnClickListener(v->{ showArchived=!showArchived; renderDrawerList(); arrive(drawerList); });
+        drawerTabs.addView(toggle,llp(dp(68),dp(42)));
         String query = searchThreads.getText().toString().trim().toLowerCase(Locale.ROOT);
         JSONArray rows = showArchived ? archivedArr : threadsArr;
         for (int i = 0; i < rows.length(); i++) {
@@ -1964,24 +2202,26 @@ public class MainActivity extends Activity {
         boolean cur = !archived && (id.equals(currentThreadId) || (curThread != null && id.equals(curThread.optString("id"))));
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
-        item.setPadding(dp(11), dp(9), dp(11), dp(9));
-        item.setBackground(touch(cur ? (dark ? 0xFF2C2C2C : 0xFFECECEC) : 0, 14));
-        item.setMinimumHeight(dp(54));
+        item.setPadding(dp(11), dp(4), 0, dp(4));
+        item.setBackground(touch(cur ? (dark ? 0xFF303030 : 0xFFEAEAEA) : 0, 12));
+        item.setMinimumHeight(dp(46));
+        item.setOrientation(LinearLayout.HORIZONTAL);
+        item.setGravity(Gravity.CENTER_VERTICAL);
         TextView name = textView(value(th, "title", "新对话"), 15, cTx, false);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        item.addView(name, llp(MATCH, WRAP));
+        item.addView(name, grow());
         String sub = baseName(value(th, "cwd", ""));
         if (sub.isEmpty()) sub = "未知项目";
         String thEff = th.optString("effort", "");
         if (!thEff.isEmpty() && !"null".equals(thEff)) sub += " · " + effortLabel(thEff);
         if (th.optBoolean("busy", false)) sub += " · 运行中";
         if (archived) sub = "已归档 · " + sub;
-        TextView meta = textView(sub, 12, cTx3, false);
-        meta.setSingleLine(true);
-        meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        meta.setPadding(0, dp(2), 0, 0);
-        item.addView(meta, llp(MATCH, WRAP));
+        item.setTooltipText(sub);
+        if (th.optBoolean("busy")) item.addView(single("运行中",11,cGreen,false));
+        Glyph more = action("more","对话操作，"+name.getText(),v->openThreadActionsSheet(th,archived));
+        more.setIcon("more",cTx3,0);
+        item.addView(more,llp(dp(42),dp(40)));
         item.setOnClickListener(v -> { closeDrawer(); if (!id.equals(currentThreadId)) switchThread(id); });
         item.setOnLongClickListener(v -> { openThreadActionsSheet(th, archived); return true; });
         return item;
@@ -2057,7 +2297,6 @@ public class MainActivity extends Activity {
     // ==================== 状态刷新 ====================
     private void applyIdentity() {
         if (tvTopTitle == null) return;
-        tvTopTitle.setText(appName);
         tvBrand.setText(appName);
         tvDrawerName.setText(userName);
         String u = userName.trim();
@@ -2085,17 +2324,24 @@ public class MainActivity extends Activity {
     }
     private void updateHeader() {
         if (tvTopSub == null) return;
-        String sub = modelShort() + " · " + effortLabel(effort);
+        String shortName = modelShort();
+        String title = sidebarPinned && !model.isEmpty() ? shortName : appName;
+        if(!TextUtils.equals(tvTopTitle.getText(),title))tvTopTitle.setText(title);
+        String sub = sidebarPinned ? value(curThread,"title",baseName(cwd)) : shortName;
         if (!online) sub = connectionIssue.isEmpty() ? "正在连接" : connection!=null && !connection.automatic() ? "连接已中断" : "正在重新连接";
         else if (!ready) sub = "电脑未就绪";
         else if (isArchived()) sub = "已归档 · 只读";
         else if (isReadOnly()) sub = "电脑端处理中 · 只读";
-        tvTopSub.setText(sub);
-        toolbarTitle.setContentDescription("选择模型和思考强度，" + sub);
-        boolean compact = getResources().getDisplayMetrics().widthPixels < sp(310);
-        composerModel.setText(modelShort() + (compact ? "" : " ﹀"));
-        composerEffort.setText((compact ? "" : "思考 · ") + effortLabel(effort));
-        if (!online) tvDrawerStatus.setText("连接已中断");
+        if(!TextUtils.equals(tvTopSub.getText(),sub))tvTopSub.setText(sub);
+        toolbarTitle.setContentDescription("选择模型和思考强度，" + title+"，"+sub);
+        if (!TextUtils.equals(composerModel.getText(),shortName)) composerModel.setText(shortName);
+        String label = effortLabel(effort);
+        if (!TextUtils.equals(composerEffort.getText(),label)) composerEffort.setText(label);
+        composerEffort.setTextColor(effortColor(effort));
+        modelPill.setContentDescription("模型，"+shortName+"，思考强度，"+label);
+        if (modelPopover != null) modelPopover.onSettingsChanged();
+        if (demoMode) tvDrawerStatus.setText("离线模拟");
+        else if (!online) tvDrawerStatus.setText("连接已中断");
         else if (!ready) tvDrawerStatus.setText("电脑未就绪");
         else if (isBusy()) tvDrawerStatus.setText("正在处理任务…");
         else tvDrawerStatus.setText("已连接" + (baseName(cwd).isEmpty() ? "" : " · " + baseName(cwd)));
@@ -2171,8 +2417,10 @@ public class MainActivity extends Activity {
         String key=currentThreadId+"/"+value(curThread,"turnId","");
         if(!key.equals(activityKey)) {activityKey=key;activitySince=now;lastDeltaAt=now;}
         long elapsed=Math.max(0,now-activitySince)/1000;
-        String action=now-lastDeltaAt>=3000?"等待电脑更新":currentActivity();
-        tvBusyText.setText(action+"  ·  "+elapsed+" 秒");
+        String action=!pendingApprovals.isEmpty() ? "等待确认" : demoMode && !lastStage.isEmpty() ? lastStage
+                : now-lastDeltaAt>=3000?"等待电脑更新":currentActivity();
+        String line = action+"  ·  "+elapsed+" 秒";
+        if(!TextUtils.equals(line,tvBusyText.getText()))tvBusyText.setText(line);
         ui.postDelayed(elapsedTick,500);
     }
     private String currentActivity() {
@@ -2220,20 +2468,22 @@ public class MainActivity extends Activity {
         if (archived && input.hasFocus()) hideKeyboard();
         if (input.isEnabled() == archived) input.setEnabled(!archived);
         composeCard.setVisibility(archived ? View.GONE : View.VISIBLE);
-        input.setHint(archived ? (isArchived() ? "已归档 · 只读" : "电脑端正在处理 · 只读") : "有问题，尽管问");
-        inputs.getChildAt(0).setVisibility(archived ? View.GONE : View.VISIBLE);
-        composeTools.setVisibility((composing || !home) && !archived ? View.VISIBLE : View.GONE);
+        String hint = archived ? (isArchived() ? "已归档 · 只读" : "电脑端正在处理 · 只读") : "有问题，尽管问";
+        if (!TextUtils.equals(input.getHint(),hint)) input.setHint(hint);
+        composeTools.setVisibility(!archived ? View.VISIBLE : View.GONE);
         boolean busy = isBusy();
-        boolean content = !input.getText().toString().trim().isEmpty() || !draft().files.isEmpty();
-        boolean enabled = !archived && !selecting && !sending && (busy ? online : !content || (online && ready && draft().pending == 0));
-        String label = busy ? "停止生成" : content ? "发送消息" : "语音输入";
-        tvSend.setContentDescription(label);
-        tvSend.setTooltipText(label);
-        tvSend.setIcon(busy ? "stop" : content ? "send" : "voice", cBg, cTx);
+        boolean content = !draft().text.trim().isEmpty() || !draft().files.isEmpty();
+        boolean enabled = !archived && !selecting && !sending && (busy ? online : content && online && ready && !syncingModel && draft().pending == 0);
+        String label = busy ? "停止生成" : "发送消息";
+        if (!TextUtils.equals(tvSend.getContentDescription(),label)) {
+            tvSend.setContentDescription(label);
+            tvSend.setTooltipText(label);
+        }
+        tvSend.setIcon(busy ? "stop" : "send", cBg, cTx);
         tvSend.setEnabled(enabled);
         tvSend.setAlpha(enabled ? 1 : .36f);
         tvSend.setVisibility(archived ? View.GONE : View.VISIBLE);
-        mic.setVisibility(!archived && (content || busy) ? View.VISIBLE : View.GONE);
+        mic.setVisibility(archived ? View.GONE : View.VISIBLE);
         fileRail.setVisibility(!archived && attachmentRow.getChildCount() > 0 ? View.VISIBLE : View.GONE);
         sizeInput();
     }
@@ -2357,6 +2607,7 @@ public class MainActivity extends Activity {
         });
     }
     private void switchThread(String id) {
+        if(demoMode && isBusy()){toast("请先结束当前模拟任务");return;}
         if (sending || selecting || id.isEmpty()) return;
         if (!online || !ready) { toast("连接电脑后再切换对话"); return; }
         selecting = true;
@@ -2387,17 +2638,19 @@ public class MainActivity extends Activity {
     private void scheduleRender() {
         if (renderPending) return;
         renderPending = true;
-        ui.postDelayed(() -> { renderPending = false; renderMessages(); updateBusy(); }, 32);
+        msgBox.postOnAnimation(() -> {
+            renderPending = false;
+            if (!destroyed) { renderMessages(); updateBusy(); }
+        });
     }
 
     // ==================== 消息渲染 ====================
     private void renderAll() {
         if (root == null || tvTopTitle == null) return;
         applyIdentity();
-        updateHeader();
         updateBusy();
         renderMessages();
-        if (drawerOpen) renderDrawerList();
+        if (drawerOpen || sidebarPinned) renderDrawerList();
     }
 
     private void renderMessages() {
@@ -2406,6 +2659,8 @@ public class MainActivity extends Activity {
         dirtyItems.clear();
         assistantViews.clear();
         traceViews.clear();
+        Map<String, MessageRow> previous = new HashMap<>(messageRows);
+        messageRows.clear();
         tvEmptyTitle = null; tvEmptySub = null;
         msgBox.removeAllViews();
         JSONArray items = curThread != null ? curThread.optJSONArray("items") : null;
@@ -2437,9 +2692,26 @@ public class MainActivity extends Activity {
                 });
                 msgBox.addView(earlier,llp(MATCH,WRAP));
             }
+            boolean locked = isReadOnly(), streaming = watchingTask();
             for (int i = first; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
-                if (it != null) addItemView(it, i == items.length() - 1);
+                if (it != null) {
+                    String key = itemKey(it), kind = it.optString("kind");
+                    boolean last = i == items.length()-1;
+                    boolean live = streaming && last;
+                    MessageRow cached = previous.remove(key);
+                    if (cached != null && cached.matches(it,live,locked)) {
+                        msgBox.addView(cached.row);
+                        if(cached.body!=null)assistantViews.put(key,cached.body);
+                        messageRows.put(key,cached);
+                    } else {
+                        addItemView(it,last);
+                        if (("user".equals(kind) || "assistant".equals(kind)) && !it.optString("id").isEmpty()) {
+                            View row = msgBox.getChildAt(msgBox.getChildCount()-1);
+                            messageRows.put(key,new MessageRow(it,row,assistantViews.get(key),live,locked));
+                        }
+                    }
+                }
                 renderArtifacts(artifacts,i);
             }
         }
@@ -2461,15 +2733,12 @@ public class MainActivity extends Activity {
     }
 
     private void addEmptyState() {
-        ImageView icon = emptyIcon = new ImageView(this);
-        icon.setImageResource(R.mipmap.ic_launcher);
-        msgBox.addView(icon, llp(dp(63), dp(63)));
-        tvEmptyTitle = textView(greeting(), getResources().getDisplayMetrics().widthPixels < sp(300) ? 21 : 29, cTx, true);
-        tvEmptyTitle.setLetterSpacing(-.025f);
+        tvEmptyTitle = textView(greeting(), wide ? 30 : 25, cTx, false);
+        tvEmptyTitle.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         tvEmptyTitle.setGravity(Gravity.CENTER);
         tvEmptyTitle.setMaxLines(2);
         tvEmptyTitle.setEllipsize(TextUtils.TruncateAt.END);
-        msgBox.addView(tvEmptyTitle, llpMargin(MATCH, WRAP, 0, 14, 0, 4));
+        msgBox.addView(tvEmptyTitle, llpMargin(MATCH, WRAP, 0, 0, 0, 6));
         tvEmptySub = single(baseName(cwd), 13.5f, cTx3, false);
         tvEmptySub.setGravity(Gravity.CENTER);
         tvEmptySub.setMaxWidth(dp(280));
@@ -2480,19 +2749,20 @@ public class MainActivity extends Activity {
         tvEmptyTitle.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> fitGreeting());
         msgBox.post(this::fitGreeting);
         promptRow.removeAllViews();
+        promptRow.addView(suggestion("code", "写代码", v -> insertPrompt("请帮我写一段代码，实现")));
         promptRow.addView(suggestion("photo", "生成图片", v -> insertPrompt("帮我生成一张图片，内容是")));
-        if (getResources().getDisplayMetrics().widthPixels >= dp(355) && getResources().getConfiguration().fontScale <= 1.2f)
-            promptRow.addView(suggestion("code", "写代码", v -> insertPrompt("请帮我写一段代码，实现")));
         promptRow.addView(suggestion("idea", "灵感", v -> openIdeas()));
+        if (wide) promptRow.addView(suggestion("file","总结文本",v -> insertPrompt("请总结以下内容：\n")));
     }
     private View suggestion(String icon, String label, View.OnClickListener click) {
         LinearLayout chip = stack(false);
         chip.setGravity(Gravity.CENTER);
         chip.setPadding(dp(11), dp(7), dp(11), dp(7));
         chip.setMinimumHeight(dp(42));
-        chip.setBackground(touch(dark ? 0xFF202020 : 0xFFF5F5F5, 22));
+        chip.setBackground(roundBg(cBg, 22,cLine));
         chip.setLayoutParams(llpMargin(WRAP, WRAP, 4, 4, 4, 4));
-        chip.addView(new Glyph(this, icon, cTx2, 19), llp(dp(23), dp(23)));
+        int tone = "photo".equals(icon) ? cGreen : "idea".equals(icon) ? (dark?0xffffcf68:0xffbc7806) : cPurple;
+        chip.addView(new Glyph(this, icon, tone, 18), llp(dp(21), dp(21)));
         chip.addView(single(label, 14, cTx2, false), llpMargin(WRAP, WRAP, 5, 0, 0, 0));
         chip.setOnClickListener(click);
         return chip;
@@ -2523,7 +2793,7 @@ public class MainActivity extends Activity {
             TextView bubble = textView(value(it, "text", ""), 16, dark ? 0xFFF2F2F2 : 0xFF171717, false);
             bubble.setPadding(dp(15), dp(10), dp(15), dp(10));
             bubble.setBackground(roundBg(cUser, 20, 0));
-            bubble.setMaxWidth((int)(getResources().getDisplayMetrics().widthPixels * .78));
+            bubble.setMaxWidth((int)(Math.min(chatWidth,dp(704)) * .78));
             bubble.setTextIsSelectable(true);
             bubble.setOnLongClickListener(v -> { messageActions(it); return true; });
             row.addView(bubble);
@@ -2532,26 +2802,32 @@ public class MainActivity extends Activity {
         }
         if ("assistant".equals(kind)) {
             LinearLayout row = stack(true);
-            TextView body = textView("", 16.5f, cTx, false);
-            body.setLineSpacing(dp(4), 1.08f);
             String txt = value(it, "text", "");
-            SpannableStringBuilder ssb = markdown(txt);
-            if (txt.isEmpty() && isLast && watchingTask()) ssb.append("▍");
-            body.setText(ssb);
-            body.setTextIsSelectable(true);
-            row.addView(body, llp(MATCH, WRAP));
-            assistantViews.put(itemKey(it), body);
+            boolean live = isLast && watchingTask();
+            if (!live && txt.contains("```")) {
+                addRichAnswer(row,txt);
+            } else {
+                TextView body = answerText();
+                if (live) {
+                    body.setText("▍",TextView.BufferType.EDITABLE);
+                    LiveAnswer answer = new LiveAnswer(body);
+                    body.setTag(answer);
+                    answer.update(txt);
+                } else body.setText(markdown(txt),TextView.BufferType.SPANNABLE);
+                row.addView(body, llp(MATCH, WRAP));
+                assistantViews.put(itemKey(it), body);
+            }
             if (!watchingTask() || !isLast) {
                 LinearLayout buttons = stack(false);
-                buttons.addView(action("copy", "复制回答", v -> copyText(value(it, "text", ""))));
-                Glyph speaker = action("speaker", "朗读回答", v -> readAloud(it, (Glyph)v));
+                buttons.addView(messageTool("copy", "复制回答", v -> copyText(value(it, "text", ""))));
+                Glyph speaker = messageTool("speaker", "朗读回答", v -> readAloud(it, (Glyph)v));
                 if (id.equals(speaking) && speech != null) {
                     speechButton = speaker;
                     speaker.setIcon("stop", cTx2, 0); speaker.setContentDescription("停止朗读");
                 }
                 buttons.addView(speaker);
-                if (!isReadOnly()) buttons.addView(action("quote", "引用回答", v -> quoteText(it)));
-                buttons.addView(action("more", "回答操作", v -> messageActions(it)));
+                if (!isReadOnly()) buttons.addView(messageTool("quote", "引用回答", v -> quoteText(it)));
+                buttons.addView(messageTool("more", "回答操作", v -> messageActions(it)));
                 row.addView(buttons, llp(MATCH, WRAP));
             }
             msgBox.addView(row, llpMargin(MATCH, WRAP, 0, 3, 0, 12));
@@ -2573,7 +2849,7 @@ public class MainActivity extends Activity {
             return;
         }
         if ("reasoning".equals(kind) || "command".equals(kind) || "tool".equals(kind) || "filechange".equals(kind) || "websearch".equals(kind) || "subagent".equals(kind) || "plan".equals(kind) || "compaction".equals(kind) || "other".equals(kind)) {
-            final String key = id + "|" + kind;
+            final String key = itemKey(it) + "|" + kind;
             boolean expanded = expandedTraces.contains(key);
             LinearLayout wrap = new LinearLayout(this);
             wrap.setOrientation(LinearLayout.VERTICAL);
@@ -2586,7 +2862,7 @@ public class MainActivity extends Activity {
             head.setSingleLine(true);
             head.setEllipsize(android.text.TextUtils.TruncateAt.END);
             wrap.addView(head, llp(MATCH, WRAP));
-            TextView content = textView(traceContent(it), 12.5f, cTx2, false);
+            TextView content = textView(expanded ? traceContent(it) : "", 12.5f, cTx2, false);
             content.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             content.setLineSpacing(dp(2), 1f);
             content.setPadding(dp(8), dp(4), dp(6), dp(4));
@@ -2595,13 +2871,74 @@ public class MainActivity extends Activity {
             content.setEllipsize(expanded ? null : android.text.TextUtils.TruncateAt.END);
             content.setTag(expanded ? "open" : "closed");
             content.setOnClickListener(v -> toggleTrace(key, content));
-            head.setOnClickListener(v -> toggleTrace(key, content));
+            head.setOnClickListener(v -> {
+                if (!expandedTraces.contains(key)) content.setText(traceContent(it));
+                toggleTrace(key, content);
+            });
             wrap.addView(content, llpMargin(MATCH, WRAP, 0, 3, 0, 0));
             traceViews.put(itemKey(it), content);
             msgBox.addView(wrap, llp(MATCH, WRAP));
             return;
         }
         // 其他未知类型简单略过
+    }
+
+    private Glyph messageTool(String icon,String label, View.OnClickListener click) {
+        Glyph tool = new Glyph(this,icon,cTx3,18);
+        tool.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        tool.setTooltipText(label);tool.setContentDescription(label);
+        tool.setFocusable(true);tool.setOnClickListener(click);
+        tool.setBackground(touch(0,22));
+        tool.setLayoutParams(llp(dp(44),dp(44)));
+        return tool;
+    }
+    private TextView answerText() {
+        TextView body=textView("",16,cTx,false);
+        body.setLineSpacing(dp(3),1.05f);
+        body.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+        body.setTextIsSelectable(true);
+        return body;
+    }
+    private void addRichAnswer(LinearLayout row,String text) {
+        String src = text.replace("\r\n","\n");
+        int cursor = 0;
+        while(cursor<src.length()){
+            int open=src.indexOf("```",cursor);
+            String paragraph=src.substring(cursor,open<0 ? src.length() : open).trim();
+            if(!paragraph.isEmpty()){
+                TextView body=answerText();
+                body.setText(markdown(paragraph));
+                row.addView(body,llp(MATCH,WRAP));
+            }
+            if(open<0)break;
+            int end=src.indexOf("```",open+3);
+            if(end<0)end=src.length();
+            int start=open+3, nl=src.indexOf('\n',start);
+            String lang="代码";
+            if(nl>=start && nl<end){
+                String syntax=src.substring(start,nl).trim();
+                if(!syntax.isEmpty())lang=syntax;
+                start=nl+1;
+            }
+            String code=src.substring(start,end);
+            LinearLayout block=stack(true);
+            block.setBackground(roundBg(dark ? 0xff181818 : 0xfff6f6f6,14,cLine));
+            LinearLayout top=stack(false);
+            top.setPadding(dp(14),0,dp(3),0);
+            top.addView(single(lang,13,cTx2,true),grow());
+            top.addView(messageTool("copy","复制代码",v->copyText(code)));
+            block.addView(top,llp(MATCH,WRAP));
+            HorizontalScrollView pan=new HorizontalScrollView(this);
+            TextView lines=textView(code.endsWith("\n") ? code.substring(0,code.length()-1) : code,13,cTx,false);
+            lines.setTypeface(Typeface.MONOSPACE);
+            lines.setTextIsSelectable(true);
+            lines.setLineSpacing(dp(4),1f);
+            lines.setPadding(dp(14),dp(1),dp(14),dp(15));
+            pan.addView(lines,new HorizontalScrollView.LayoutParams(WRAP,WRAP));
+            block.addView(pan,llp(MATCH,WRAP));
+            row.addView(block,llpMargin(MATCH,WRAP,0,12,0,12));
+            cursor=end+3;
+        }
     }
 
     private void copyText(String text) {
@@ -2618,6 +2955,12 @@ public class MainActivity extends Activity {
         String text = value(item, "text", "");
         LinearLayout card = sheetCard("消息操作");
         card.addView(makeSheetRow("copy", "复制文本", "", v -> { closeSheet(); copyText(text); }));
+        if ("user".equals(item.optString("kind")) && !isReadOnly()) {
+            card.addView(makeSheetRow("rename","编辑为新消息","",v->{
+                if (input.length()>0) {toast("当前已有草稿，请先处理草稿");return;}
+                insertPrompt(text);
+            }));
+        }
         if (!isReadOnly()) card.addView(makeSheetRow("quote", "引用到草稿", "", v -> quoteText(item)));
         card.addView(makeSheetRow("share", "分享文本", "仅分享这条消息的文字", v -> {
             closeSheet();
@@ -2730,30 +3073,61 @@ public class MainActivity extends Activity {
                     JSONObject latest = findItem(curThread,itemRef.optString("id"),value(itemRef,"turnId",""));
                     if (latest != null) fastUpdate(latest);
                 }
-                if (watchingTask()) tickActivity();
+                if (following) toBottom();
             }
             dirtyItems.clear();
         });
     }
 
+    private final class LiveAnswer implements AnswerStream.Sink {
+        private final AnswerStream stream = new AnswerStream();
+        private final TextView view;
+        private final SpannableStringBuilder delta = new SpannableStringBuilder();
+        private boolean replace;
+
+        LiveAnswer(TextView view) { this.view=view; }
+        void update(String text) {
+            delta.clear();
+            delta.clearSpans();
+            replace=false;
+            stream.update(text,this);
+            Editable buffer=view.getEditableText();
+            if (replace || delta.length()>0) {
+                int end=buffer.length()-1;
+                buffer.replace(replace ? 0 : end,end,delta);
+            }
+        }
+        @Override public void clear() { replace=true; }
+        @Override public void append(String text,int start,int end,AnswerStream.Style style) {
+            int offset=delta.length();
+            delta.append(text,start,end);
+            int flags=Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+            if (style==AnswerStream.Style.BOLD)
+                delta.setSpan(new StyleSpan(Typeface.BOLD),offset,delta.length(),flags);
+            if (style==AnswerStream.Style.INLINE || style==AnswerStream.Style.CODE) {
+                delta.setSpan(new TypefaceSpan("monospace"),offset,delta.length(),flags);
+                delta.setSpan(new BackgroundColorSpan(dark ? 0xff161616 : 0xffefefef),offset,delta.length(),flags);
+            }
+        }
+    }
+
     private void fastUpdate(JSONObject it) {
-        String id = it.optString("id");
         String kind = it.optString("kind");
         if ("assistant".equals(kind)) {
             TextView v = assistantViews.get(itemKey(it));
             if (v != null) {
-                SpannableStringBuilder ssb = markdown(it.optString("text"));
-                if (watchingTask()) ssb.append("▍");
-                v.setText(ssb);
-                if (following) toBottom();
+                String text = it.optString("text");
+                if (watchingTask() && v.getTag() instanceof LiveAnswer && v.getEditableText()!=null) {
+                    ((LiveAnswer)v.getTag()).update(text);
+                } else if (text.contains("```")) scheduleRender();
+                else v.setText(markdown(text));
             } else scheduleRender();
             return;
         }
         if ("reasoning".equals(kind) || "command".equals(kind) || "tool".equals(kind)) {
             TextView v = traceViews.get(itemKey(it));
-            if (v != null) {
+            if (v != null && v.getVisibility()==View.VISIBLE) {
                 v.setText(traceContent(it));
-                if (following) toBottom();
             }
             return;
         }
@@ -2981,6 +3355,7 @@ public class MainActivity extends Activity {
         downloadToDevice(downloadUrl(tid, turnId, idx), name);
     }
     private void downloadToDevice(String url, String name) {
+        if(demoMode){toast("离线示例仅供预览");return;}
         if (Build.VERSION.SDK_INT <= 28 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             pendingDownloadPath = url; pendingDownloadName = name;
             requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);return;
@@ -3003,6 +3378,7 @@ public class MainActivity extends Activity {
         });
     }
     private InputStream openPreviewStream(String url) throws java.io.IOException {
+        if(demoMode)return new java.io.ByteArrayInputStream(OfflineChat.NOTES.getBytes(StandardCharsets.UTF_8));
         RemoteResponse data = connection.open(url, null, 30000);
         if (data.status!=200) {data.close();throw new java.io.IOException();}
         return new java.io.FilterInputStream(data.stream) {
@@ -3095,13 +3471,25 @@ public class MainActivity extends Activity {
         body.setPadding(dp(18), 0, dp(18), dp(22));
         return body;
     }
+    private FrameLayout.LayoutParams overlayBounds(int maxWidth) {
+        int width = getResources().getDisplayMetrics().widthPixels;
+        boolean centered = width >= dp(650);
+        FrameLayout.LayoutParams lp = flp(Math.min(dp(maxWidth),width-dp(20)),WRAP,
+                centered ? Gravity.CENTER : Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        lp.setMargins(0,dp(10),0,dp(10));
+        return lp;
+    }
     private void showSheetCard(LinearLayout body) {
-        closeSheet();
-        final Dialog dialog = new Dialog(this, dark ? android.R.style.Theme_Material_NoActionBar
+        showSheetCard(body,null);
+    }
+    private void showSheetCard(LinearLayout body, Dialog existing) {
+        boolean reuse = existing != null && existing == sheetDlg && existing.isShowing();
+        if (!reuse) closeSheet();
+        final Dialog dialog = reuse ? existing : new Dialog(this, dark ? android.R.style.Theme_Material_NoActionBar
                 : android.R.style.Theme_Material_Light_NoActionBar);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        LinearLayout panel = stack(true);
-        panel.setBackground(topRoundBg(cCard, 30));
+        if (!reuse) dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout panel = floatingSurface(26);
+        if (panel instanceof GlassSurface) ((GlassSurface)panel).over(root);
         panel.setPadding(0, dp(9), 0, 0);
         View grab = new View(this);
         grab.setBackground(roundBg(dark ? 0xFF656565 : 0xFFD1D1D1, 3, 0));
@@ -3113,12 +3501,14 @@ public class MainActivity extends Activity {
         TextView label = single(String.valueOf(body.getTag()), 19, cTx, true);
         if (Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
         head.addView(label, grow());
-        head.addView(action("close", "关闭", v -> closeSheet()));
+        Glyph close = action("close", "关闭", v -> closeSheet());
+        close.setIcon("close",cTx2,cCard2);
+        head.addView(close,llp(dp(40),dp(40)));
         head.setOnTouchListener(new View.OnTouchListener() {
             float down;
             @Override public boolean onTouch(View v, MotionEvent event) {
                 switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN: down = event.getRawY(); break;
+                    case MotionEvent.ACTION_DOWN: down = event.getRawY(); panel.animate().cancel(); break;
                     case MotionEvent.ACTION_MOVE: panel.setTranslationY(Math.max(0, event.getRawY() - down)); break;
                     case MotionEvent.ACTION_UP:
                         if (panel.getTranslationY() > dp(68)) { closeSheet(); return true; }
@@ -3137,16 +3527,15 @@ public class MainActivity extends Activity {
         panel.addView(sv, llp(MATCH, WRAP));
         // A full-sized, transparent window keeps ownership of the bar colors even over a short sheet.
         FrameLayout backdrop = new FrameLayout(this);
-        backdrop.setBackgroundColor(dark ? 0x8F000000 : 0x42000000);
+        backdrop.setBackgroundColor(dark ? 0x90000000 : 0x3f000000);
         backdrop.setOnClickListener(v -> dialog.dismiss());
         panel.setClickable(true);
         panel.setFocusableInTouchMode(true);
-        backdrop.addView(panel, flp(Math.min(dp(640), getResources().getDisplayMetrics().widthPixels), WRAP,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        backdrop.addView(panel, overlayBounds(520));
         dialog.setContentView(backdrop);
         panel.requestFocus();
         Window w = dialog.getWindow();
-        w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        prepareOverlay(w);
         w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         dialog.setCanceledOnTouchOutside(true);
@@ -3155,12 +3544,15 @@ public class MainActivity extends Activity {
             if (!destroyed && sheetDlg == null) applySystemBars();
         });
         sheetDlg = dialog;
-        dialog.show();
-        arrive(panel);
+        if (!reuse) {
+            dialog.show();
+            arrive(panel);
+        }
         w.setLayout(MATCH, MATCH);
-        SystemBars.apply(w, dark, dark ? 0xFF080808 : 0xFFBDBDBD, cCard);
+        SystemBars.apply(w, dark, dark ? 0xFF0F0F0F : 0xFFC0C0C0, dark ? 0xFF0F0F0F : 0xFFC0C0C0);
     }
     private void closeSheet() {
+        if (modelPopover != null) modelPopover.dismiss();
         if (sheetDlg != null) { sheetDlg.dismiss(); sheetDlg = null; }
         browseMore = false;
     }
@@ -3187,9 +3579,9 @@ public class MainActivity extends Activity {
     }
 
     private TextView makePrimary(String label) {
-        TextView b = textView(label, 15.5f, Color.WHITE, true);
+        TextView b = textView(label, 15.5f, cBg, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(touch(0xff564ade, 16));
+        b.setBackground(touch(cTx, 27));
         b.setMinimumHeight(dp(52));
         b.setPadding(0, dp(12), 0, dp(12));
         return b;
@@ -3215,182 +3607,349 @@ public class MainActivity extends Activity {
             JSONObject m = modelsArr.optJSONObject(i);
             if (m != null && mid.equals(m.optString("id"))) {
                 JSONArray a = m.optJSONArray("efforts");
+                if (a == null || a.length()==0) a = m.optJSONArray("supported_reasoning_levels");
+                if (a == null || a.length()==0) a = m.optJSONArray("supportedReasoningEfforts");
                 if (a != null && a.length() > 0) {
-                    String[] arr = new String[a.length()];
-                    for (int j = 0; j < a.length(); j++) arr[j] = a.optString(j);
-                    return arr;
+                    java.util.LinkedHashSet<String> levels = new java.util.LinkedHashSet<>();
+                    for (int j = 0; j < a.length(); j++) {
+                        JSONObject level = a.optJSONObject(j);
+                        String name = level == null ? (a.isNull(j) ? "" : a.optString(j)) :
+                                value(level,"reasoningEffort",value(level,"reasoning_effort",value(level,"effort","")));
+                        if (!name.trim().isEmpty()) levels.add(name.trim());
+                    }
+                    if (levels.remove("persistent")) levels.add("persistent");
+                    if (!levels.isEmpty()) return levels.toArray(new String[0]);
                 }
             }
         }
         return EFFORT_KEYS;
     }
 
-    private int editVersion;
     private void openModelSheet(boolean quickEffortOnly) {
+        if (syncingModel) { toast("正在同步模型设置");return; }
         if (isReadOnly()) { toast(isArchived() ? "归档对话仅可查看" : "电脑端正在处理，暂时只能查看"); return; }
-        editTarget = currentThreadId;
-        editVersion = selectionVersion;
-        editModel = model.isEmpty() ? value(modelsArr.optJSONObject(0), "id", "") : model;
-        if (editModel.isEmpty()) { toast("正在等待电脑提供可用模型"); return; }
-        editEffort = effort;
-        renderEffortSheet(quickEffortOnly);
+        String initial = model.isEmpty() ? value(modelsArr.optJSONObject(0), "id", "") : model;
+        if (initial.isEmpty()) { toast("正在等待电脑提供可用模型"); return; }
+        closeSheet();
+        modelPopover = new ModelPopover(initial,quickEffortOnly);
+        root.addView(modelPopover,flp(MATCH,MATCH,Gravity.TOP));
     }
-    private void renderEffortSheet(final boolean quickEffortOnly) {
-        editEfforts = effortsFor(editModel);
-        int index = java.util.Arrays.asList(editEfforts).indexOf(editEffort);
-        if(index<0)editEffort="";
-        final java.util.List<LinearLayout> choices=new java.util.ArrayList<>();
-        LinearLayout card = sheetCard(quickEffortOnly ? "思考强度" : "模型与思考强度");
-        if (!quickEffortOnly) {
+
+    /** One in-window popover keeps the composer, keyboard and background in place. */
+    private final class ModelPopover extends FrameLayout {
+        private final String target = currentThreadId;
+        private final int version = selectionVersion;
+        private final android.graphics.Rect anchor = new android.graphics.Rect();
+        private final LinearLayout panel = floatingSurface(21);
+        private final LinearLayout controls = stack(true);
+        private final TextView title = single("",16,cTx,true);
+        private final TextView subtitle = single("",13.5f,cTx3,false);
+        private final Glyph arrow = new Glyph(MainActivity.this,"right",cTx3,13);
+        private final Glyph reset = new Glyph(MainActivity.this,"reset",cTx3,18);
+        private final EffortSlider slider = new EffortSlider(MainActivity.this,dark,this::preview,this::commit,this::hold);
+        private final Runnable restoreSubtitle = () -> showSubtitle(null);
+        private final int mainAccess = mainCol.getImportantForAccessibility(), sideAccess = drawer.getImportantForAccessibility();
+        private String choice, observedModel = model, observedEffort = effort;
+        private String[] levels;
+        private int defaultIndex;
+        private boolean listing, entered;
+
+        ModelPopover(String initial,boolean quick) {
+            super(MainActivity.this);
+            choice = initial;
+            setOnClickListener(v -> collapse());
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            setMotionEventSplittingEnabled(false);
+            mainCol.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            drawer.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            panel.setClickable(true);
+            panel.setElevation(dp(8));
+            if (panel instanceof GlassSurface) ((GlassSurface)panel).over(mainCol);
+            if (Build.VERSION.SDK_INT >= 28) panel.setAccessibilityPaneTitle("模型与思考强度");
+            addView(panel,flp(WRAP,WRAP,Gravity.TOP));
+            controls.setPadding(dp(10),dp(8),dp(10),dp(5));
+            FrameLayout head = new FrameLayout(getContext());
+            LinearLayout labels = stack(true);
+            labels.setGravity(Gravity.CENTER);
+            labels.setPadding(dp(30),0,dp(30),0);
+            labels.setBackground(touch(0,15));
+            labels.setOnClickListener(v -> { if(!syncingModel) showModels(); });
+            labels.setFocusable(true);
+            title.setGravity(Gravity.CENTER);
+            title.setIncludeFontPadding(false);
+            labels.addView(title,llp(MATCH,Math.max(dp(23),sp(22))));
+            LinearLayout line = stack(false);
+            line.setGravity(Gravity.CENTER);
+            subtitle.setGravity(Gravity.CENTER);
+            subtitle.setIncludeFontPadding(false);
+            line.addView(subtitle,new LinearLayout.LayoutParams(WRAP,WRAP,1));
+            line.addView(arrow,llpMargin(dp(14),dp(16),2,0,0,0));
+            labels.addView(line,llp(WRAP,Math.max(dp(22),sp(20))));
+            head.addView(labels,flp(MATCH,WRAP,Gravity.CENTER));
+            reset.setContentDescription("恢复默认思考强度");
+            reset.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+            reset.setFocusable(true);
+            reset.setOnClickListener(v -> resetEffort());
+            reset.setBackground(touch(0,18));
+            head.addView(reset,flp(dp(38),dp(44),Gravity.END|Gravity.TOP));
+            controls.addView(head,llp(MATCH,WRAP));
+            slider.setEffects(!reduceMotion,glassMode==0);
+            controls.addView(slider,llpMargin(MATCH,dp(48),0,4,0,0));
+            bind();
+            if (quick || modelsArr.length()==0) showControls(); else showModels();
+        }
+
+        @Override protected void onMeasure(int w,int h) {
+            int width = MeasureSpec.getSize(w), height = MeasureSpec.getSize(h);
+            setMeasuredDimension(width,height);
+            int available = Math.min(width,chatWidth)-dp(80);
+            if (available < dp(240)) available = Math.min(width,chatWidth)-dp(20);
+            int panelWidth = Math.min(Math.max(dp(292),sp(235)),available);
+            panel.measure(MeasureSpec.makeMeasureSpec(Math.max(1,panelWidth),MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(Math.max(1,height-dp(18)),MeasureSpec.AT_MOST));
+        }
+
+        @Override protected void onLayout(boolean changed,int l,int t,int r,int b) {
+            modelPill.getDrawingRect(anchor);
+            root.offsetDescendantRectToMyCoords(modelPill,anchor);
+            int w=panel.getMeasuredWidth(), h=panel.getMeasuredHeight(), margin=dp(9);
+            int x=Math.max(mainCol.getLeft()+margin,Math.min(anchor.right-w,getWidth()-w-margin));
+            int y=Math.max(margin,Math.min(anchor.top-margin-h,getHeight()-h-margin));
+            panel.layout(x,y,x+w,y+h);
+            if (!entered) {
+                entered = true;
+                panel.setPivotX(Math.min(w,Math.max(0,anchor.centerX()-x)));
+                panel.setPivotY(h);
+                if (!reduceMotion) {
+                    panel.setAlpha(.35f);
+                    panel.setScaleX(.68f);
+                    panel.setScaleY(.46f);
+                    panel.setTranslationY(dp(12));
+                    if (panel instanceof GlassSurface) {
+                        ((GlassSurface)panel).setOpening(0);
+                        panel.animate().setUpdateListener(a ->
+                                ((GlassSurface)panel).setOpening(Math.min(1,a.getAnimatedFraction())));
+                    }
+                    panel.animate().alpha(1).scaleX(1).scaleY(1).translationY(0)
+                            .setDuration(295).setInterpolator(SPRING).start();
+                }
+            }
+        }
+
+        private void replacePage(View page) {
+            panel.removeAllViews();
+            panel.addView(page,llp(MATCH,WRAP));
+            if (entered && !reduceMotion) {
+                page.animate().cancel();
+                page.setTranslationX(dp(listing ? 12 : -12));
+                page.setAlpha(.5f);
+                page.animate().alpha(1).translationX(0).setDuration(185).setInterpolator(EASE).start();
+            }
+        }
+        private void showControls() {
+            listing = false;
+            replacePage(controls);
+        }
+        private void showModels() {
+            if (modelsArr.length()==0) { toast("正在等待可用模型"); return; }
+            listing = true;
+            MaxScrollView modelList = new MaxScrollView(getContext(),dp(310));
+            LinearLayout list = stack(true);
+            list.setPadding(dp(7),dp(6),dp(7),dp(6));
+            modelList.addView(list,new ScrollView.LayoutParams(MATCH,WRAP));
+            LinearLayout header = stack(false);
+            header.addView(new Glyph(getContext(),"back",cTx2,17),llp(dp(34),dp(24)));
+            header.addView(single("选择模型",14,cTx2,true),grow());
+            header.setBackground(touch(0,14));
+            header.setOnClickListener(v -> showControls());
+            header.setContentDescription("返回思考强度");
+            list.addView(header,llp(MATCH,dp(42)));
             for (int i = 0; i < modelsArr.length(); i++) {
                 JSONObject m = modelsArr.optJSONObject(i);
                 String id = value(m, "id", "");
                 if (id.isEmpty()) continue;
-                boolean selected = id.equals(editModel);
+                boolean selected = id.equals(choice);
                 LinearLayout row = stack(false);
-                row.setMinimumHeight(dp(56));
-                row.setBackground(touch(selected ? cCard2 : 0, 16));
+                row.setMinimumHeight(dp(46));
+                row.setBackground(touch(selected ? (dark ? 0x1fffffff : 0x0e000000) : 0, 14));
                 row.setSelected(selected);
-                row.setPadding(dp(14), dp(8), dp(14), dp(8));
-                row.setTag(id);
-                choices.add(row);
-                row.addView(textView(value(m,"displayName",id).replace("__via__"," · "),16,selected?cPurple:cTx,false), grow());
-                Glyph tick=new Glyph(this,"check",cPurple,23);
+                row.setPadding(dp(4),dp(6),dp(10),dp(6));
+                row.setTooltipText(id);
+                Glyph tick = new Glyph(getContext(),"check",cTx,18);
                 tick.setVisibility(selected?View.VISIBLE:View.INVISIBLE);
-                row.addView(tick,llp(dp(26),dp(26)));
-                row.setOnClickListener(v->{
-                    if(id.equals(editModel))return;
-                    editModel=id;
-                    for(LinearLayout candidate:choices){
-                        boolean active=id.equals(candidate.getTag());
-                        candidate.setBackground(touch(active?cCard2:0,16));
-                        candidate.setSelected(active);
-                        ((TextView)candidate.getChildAt(0)).setTextColor(active?cPurple:cTx);
-                        candidate.getChildAt(1).setVisibility(active?View.VISIBLE:View.INVISIBLE);
-                    }
-                    String keep=editEffort;
-                    editEfforts=effortsFor(id);
-                    int level=java.util.Arrays.asList(editEfforts).indexOf(keep);
-                    editSeek.setMax(editEfforts.length-1);
-                    editSeek.setEnabled(true);
-                    editSeek.setProgress(Math.max(0,level));
-                    editEffort=level<0?"":keep;
-                    syncEditEffortUi();
-                    editEffortName.setAlpha(.5f);
-                    editEffortName.animate().alpha(1f).setDuration(140).start();
+                row.addView(tick,llp(dp(30),dp(28)));
+                row.addView(textView(modelShort(id),14.5f,cTx,false),grow());
+                row.setOnClickListener(v -> {
+                    if (syncingModel) return;
+                    choice = id;
+                    bind();
+                    showControls();
+                    int position = java.util.Arrays.asList(levels).indexOf(effort);
+                    if (position >= 0) commit(position);
+                    else announceForAccessibility("该模型不支持原档位，请选择思考强度");
                 });
-                card.addView(row, llpMargin(MATCH, WRAP, 0, 0, 0, 3));
+                list.addView(row,llp(MATCH,WRAP));
+                if (selected) modelList.post(()->modelList.scrollTo(0,Math.max(0,row.getBottom()-modelList.getHeight())));
             }
+            replacePage(modelList);
         }
-        addSectionLabel(card, editTarget.isEmpty() ? "新对话的默认设置" : "当前对话");
-        editEffortName = textView("", 18, cTx, true);
-        editEffortName.setGravity(Gravity.CENTER);
-        card.addView(editEffortName, llpMargin(MATCH, WRAP, 0, 10, 0, 8));
-        LinearLayout row = stack(false);
-        editMinus = action("minus", "降低思考强度", v -> editSeek.setProgress(editSeek.getProgress() - 1));
-        row.addView(editMinus);
-        editSeek = new SeekBar(this);
-        editSeek.setMax(editEfforts.length - 1);
-        editSeek.setEnabled(editEfforts.length > 1);
-        editSeek.setProgress(Math.max(0,index));
-        editSeek.setProgressTintList(ColorStateList.valueOf(cPurple));
-        editSeek.setThumbTintList(ColorStateList.valueOf(cPurple));
-        editSeek.setProgressBackgroundTintList(ColorStateList.valueOf(cLine2));
-        row.addView(editSeek, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        editPlus = action("add", "提高思考强度", v -> editSeek.setProgress(editSeek.getProgress() + 1));
-        row.addView(editPlus);
-        card.addView(row, llp(MATCH, WRAP));
-        editEffortHint = textView("", 14, cTx2, false);
-        editEffortHint.setGravity(Gravity.CENTER);
-        card.addView(editEffortHint, llpMargin(MATCH, WRAP, 0, 6, 0, 18));
-        syncEditEffortUi();
-        editSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                editEffort = editEfforts[progress]; syncEditEffortUi();
+
+        private void bind() {
+            levels = effortsFor(choice);
+            String preferred = "";
+            for (int i=0;i<modelsArr.length();i++) {
+                JSONObject item=modelsArr.optJSONObject(i);
+                if (choice.equals(value(item,"id",""))) {
+                    preferred=value(item,"defaultEffort",value(item,"defaultReasoningEffort",""));
+                    break;
+                }
             }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {editEffort=editEfforts[seekBar.getProgress()];syncEditEffortUi();}
-        });
-        editEffortHint.setMinLines(2);
-        editEffortHint.setOnClickListener(v->{if(editEffort.isEmpty()){editEffort=editEfforts[0];syncEditEffortUi();}});
-        addHint(card, demoMode?"仅在本次离线体验生效。":"保存后同步到电脑，从下一条消息生效。");
-        TextView save = makePrimary(demoMode?"完成":"同步并完成");
-        save.setOnClickListener(this::saveModelSettings);
-        card.addView(save, llp(MATCH, WRAP));
-        showSheetCard(card);
-    }
-    private void syncEditEffortUi() {
-        int i = editSeek.getProgress();
-        editEffortName.setText(modelShort(editModel) + " · " + effortLabel(editEffort));
-        editEffortHint.setText(EFFORT_HINT.getOrDefault(editEffort, "由所选模型提供"));
-        if(editEffort.isEmpty()){
-            editEffortName.setText("请选择思考强度");
-            editEffortHint.setText("此模型不支持原档位。拖动滑块，或点此选择「"+effortLabel(editEfforts[0])+"」。");
+            defaultIndex = Math.max(0,java.util.Arrays.asList(levels).indexOf(preferred));
+            int index = java.util.Arrays.asList(levels).indexOf(effort);
+            slider.bind(levels,index);
+            preview(index);
         }
-        editSeek.setContentDescription("思考强度 " + effortLabel(editEffort) + "，第 " + (i+1) + " 档，共 " + editEfforts.length + " 档");
-        editMinus.setEnabled(i > 0); editMinus.setAlpha(i > 0 ? 1f : .32f);
-        editPlus.setEnabled(i < editSeek.getMax()); editPlus.setAlpha(i < editSeek.getMax() ? 1f : .32f);
-    }
-    private void saveModelSettings(View button) {
-        if (editVersion != selectionVersion || !currentThreadId.equals(editTarget) || isReadOnly() || selecting) {
-            closeSheet(); toast("对话已变化，请重新选择"); return;
+        private void resetEffort() {
+            if (syncingModel || "persistent".equals(levels[defaultIndex])) return;
+            slider.bind(levels,defaultIndex);
+            preview(defaultIndex);
+            commit(defaultIndex);
         }
-        if(editEffort.isEmpty()){toast("请选择思考强度");return;}
-        if(demoMode){model=editModel;effort=editEffort;demoModel.setText(modelShort()+" · "+effortLabel(effort));closeSheet();return;}
-        if (!online || !ready) { toast("等待电脑连接后再同步"); return; }
-        final int version = editVersion, revision = modelRevision;
-        final String target = editTarget, chosenModel = editModel, chosenEffort = editEffort;
-        final Dialog dialog = sheetDlg;
+        private void preview(int index) {
+            String key = index < 0 ? "" : levels[index];
+            title.setText(index < 0 ? "请选择思考强度" : effortLabel(key));
+            title.setTextColor(effortColor(key));
+            reset.setVisibility(index == defaultIndex || "persistent".equals(levels[defaultIndex]) ?
+                    View.INVISIBLE : View.VISIBLE);
+            showSubtitle("ultra".equals(key) && !"ultra".equals(effort) ? "使用额度消耗更快" : null);
+        }
+        private void hold(int state) {
+            showSubtitle(state==1 ? "继续按住即可启用" : state==2 ? "松开即可启用" :
+                    state==3 ? "按住 ∞ 启用 Persistent" : null);
+            if (state==1 || state==2) removeCallbacks(restoreSubtitle);
+        }
+        private void showSubtitle(String hint) {
+            removeCallbacks(restoreSubtitle);
+            subtitle.setText(hint == null ? modelShort(choice) : hint);
+            subtitle.setTextColor(hint == null ? cTx3 : effortColor("persistent"));
+            arrow.setVisibility(hint == null ? View.VISIBLE : View.GONE);
+            if (hint != null) postDelayed(restoreSubtitle,2500);
+        }
+        void back() { if (listing) showControls(); else collapse(); }
+        void collapse() {
+            if (reduceMotion || modelPopover != this) { dismiss(); return; }
+            panel.animate().cancel();
+            panel.setPivotY(panel.getHeight());
+            panel.animate().setUpdateListener(a -> {
+                if (panel instanceof GlassSurface) ((GlassSurface)panel).setOpening(1-a.getAnimatedFraction());
+            }).scaleX(.76f).scaleY(.55f).alpha(0).translationY(dp(11))
+                    .setDuration(145).setInterpolator(EASE).withEndAction(this::dismiss).start();
+        }
+        void dismiss() {
+            if (modelPopover != this) return;
+            modelPopover = null;
+            panel.animate().cancel();
+            mainCol.setImportantForAccessibility(mainAccess);
+            drawer.setImportantForAccessibility(sideAccess);
+            removeCallbacks(restoreSubtitle);
+            root.removeView(this);
+        }
+        void onSettingsChanged() {
+            if (version != selectionVersion || !target.equals(currentThreadId) || isReadOnly()) {
+                dismiss();
+                return;
+            }
+            if (syncingModel || observedModel.equals(model) && observedEffort.equals(effort)) return;
+            observedModel = model;
+            observedEffort = effort;
+            choice = model;
+            bind();
+            if (listing) showModels();
+        }
+        private void commit(int index) {
+            if (modelPopover != this || syncingModel || index < 0) return;
+            String key = levels[index];
+            if (model.equals(choice) && effort.equals(key)) return;
+            if (version != selectionVersion || !target.equals(currentThreadId) || isReadOnly() || selecting) {
+                dismiss(); toast("对话已变化，请重新选择"); return;
+            }
+            if (!online || !ready) { dismiss(); toast("等待电脑连接后再同步"); return; }
+            if (!java.util.Arrays.asList(effortsFor(choice)).contains(key)) { bind(); return; }
+            slider.setEnabled(false);
+            saveModelSettings(this,choice,key);
+        }
+    }
+
+    private void saveModelSettings(ModelPopover popup,String chosenModel,String chosenEffort) {
+        final int version = selectionVersion, revision = modelRevision;
+        final String target = currentThreadId;
         JSONObject body = selectionBody();
         try { body.put("model", chosenModel); body.put("effort", chosenEffort); } catch (Exception ignored) {}
-        button.setEnabled(false);
+        syncingModel=true;
+        updateSendButton();
         apiPost("/api/settings", body, new JsonCb() {
             @Override public void onOk(JSONObject j) {
-                if (dialog == sheetDlg) closeSheet();
-                if (version != selectionVersion || !currentThreadId.equals(target) || !target.equals(value(j, "threadId", target))) return;
-                if (revision != modelRevision) return;
-                model = value(j, "model", chosenModel);
-                effort = value(j, "effort", chosenEffort);
-                try { stateObj.put("model", model); stateObj.put("effort", effort); } catch (Exception ignored) {}
+                syncingModel=false;
+                updateSendButton();
+                if (version != selectionVersion || !currentThreadId.equals(target) || !target.equals(value(j, "threadId", target))) {
+                    popup.dismiss(); return;
+                }
+                if (revision == modelRevision) {
+                    model = value(j, "model", chosenModel);
+                    effort = value(j, "effort", chosenEffort);
+                    try { stateObj.put("model", model); stateObj.put("effort", effort); } catch (Exception ignored) {}
+                }
+                if (modelPopover == popup) {
+                    popup.slider.setEnabled(true);
+                    if (model.equals(chosenModel) && effort.equals(chosenEffort)) {
+                        popup.observedModel = model;
+                        popup.observedEffort = effort;
+                    } else {
+                        popup.choice = model;
+                        popup.bind();
+                    }
+                }
                 updateHeader();
-                toast("已同步到电脑 · " + modelShort() + " · " + effortLabel(effort));
             }
-            @Override public void onErr(String msg) { button.setEnabled(true); toast("同步失败：" + msg); }
+            @Override public void onErr(String msg) {
+                syncingModel=false; updateSendButton();
+                if (modelPopover == popup) { popup.choice = model; popup.bind(); }
+                toast("同步失败：" + msg);
+            }
         });
     }
 
     // ==================== 设置 / 更多 / 加号 ====================
-    private void openSettingsSheet() {
+    private void openSettingsSheet() { openSettingsSheet(null); }
+    private void refreshAppearance() {
+        Dialog active = sheetDlg;
+        rebuildThemedUi();
+        openSettingsSheet(active);
+    }
+    private void openSettingsSheet(Dialog active) {
         final LinearLayout card = sheetCard("设置");
-        card.addView(makeSheetRow("spark","等待确认",String.valueOf(pendingApprovals.size()),v->{closeSheet();refreshApprovals();reviewApprovals();}));
-        card.addView(makeSheetRow("folder","关于与许可","",v->legal()));
-        card.addView(makeSheetRow("spark","离线模拟","",v->startActivity(new Intent(this,MainActivity.class).putExtra("practice",true))));
         addSectionLabel(card, "外观");
-        LinearLayout seg = new LinearLayout(this);
-        seg.setOrientation(LinearLayout.HORIZONTAL);
-        seg.setBackground(roundBg(cCard2, 14, 0));
-        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
-        String[][] themes = {{"system", "跟随系统"}, {"light", "浅色"}, {"dark", "深色"}};
-        for (String[] t : themes) {
-            boolean on = themeMode.equals(t[0]);
-            TextView opt = textView(t[1], 12.5f, on ? (dark ? 0xFF171717 : 0xFFFFFFFF) : cTx2, on);
-            opt.setGravity(Gravity.CENTER);
-            opt.setMinimumHeight(dp(46));
-            opt.setPadding(0, dp(8), 0, dp(8));
-            opt.setBackground(roundBg(on ? cTx : 0x00000000, 11, 0));
-            final String mode = t[0];
-            opt.setOnClickListener(v -> {
-                themeMode = mode;
-                prefs.edit().putString("theme", mode).apply();
-                if (on) return;
-                closeSheet();
-                rebuildThemedUi();
-                openSettingsSheet();
-                toast("外观已切换：" + ("light".equals(mode) ? "浅色" : "dark".equals(mode) ? "深色" : "跟随系统"));
-            });
-            seg.addView(opt, new LinearLayout.LayoutParams(0, WRAP, 1f));
-        }
-        card.addView(seg, llp(MATCH, WRAP));
+        String[] themes={"system","light","dark"};
+        int theme=Math.max(0,java.util.Arrays.asList(themes).indexOf(themeMode));
+        card.addView(tabs(new String[]{"跟随系统","浅色","深色"},theme,i -> {
+            themeMode=themes[i];
+            prefs.edit().putString("theme",themeMode).apply();
+            refreshAppearance();
+        }),llp(MATCH,WRAP));
+        addSectionLabel(card,"界面材质");
+        card.addView(tabs(new String[]{"液态玻璃","加深玻璃","实色"},glassMode,i->{
+            if (glassMode==i) return;
+            prefs.edit().putInt("surface",i).apply();
+            refreshAppearance();
+        }),llp(MATCH,WRAP));
+        card.addView(toggleRow("减少动态效果","",reduceMotion,v->{
+            prefs.edit().putBoolean("reduceMotion",!reduceMotion).apply();
+            refreshAppearance();
+        }));
+        card.addView(makeSheetRow("shield","等待确认",String.valueOf(pendingApprovals.size()),v->{closeSheet();refreshApprovals();reviewApprovals();}));
+        card.addView(makeSheetRow("panel",demoMode?"离线模拟选项":"离线模拟","",v->{
+            if (demoMode) demoOptions(); else {closeSheet(); startActivity(new Intent(this,MainActivity.class).putExtra("practice",true));}
+        }));
 
         addSectionLabel(card, "个性化");
         card.addView(makeSheetRow("rename", "称呼与应用名称", userName + " · " + appName, v -> editPreferences(false)));
@@ -3398,17 +3957,19 @@ public class MainActivity extends Activity {
         addSectionLabel(card, "常用功能");
         card.addView(makeSheetRow("spark", "模型与思考强度", modelShort() + " · " + effortLabel(effort), v -> { closeSheet(); openModelSheet(false); }));
         card.addView(makeSheetRow("library", "资料库", "查看历史产物和工作区文件", v -> { closeSheet(); openLibraryPage(); }));
+        if (!demoMode) {
         addSectionLabel(card, "连接");
         card.addView(makeSheetRow("globe", "连接设置", (online && ready ? "已连接 · " : "等待连接 · ") + (connection==null?"局域网直连":connection.label()),v->openConnectionSheet()));
         if (!online && !connectionIssue.isEmpty()) addHint(card, connectionIssue);
         card.addView(makeSheetRow("link", "粘贴连接码或链接", "也可以从图片识别二维码", v -> openPairing(null)));
         card.addView(makeSheetRow("scan", "重新扫码连接", "扫描电脑上配对页的二维码", v -> { closeSheet(); startScan(); }));
+        }
         card.addView(makeSheetRow("file","软件许可","Codex 远程、ZXing 和 WebRTC",v->openLicenses()));
         TextView ver = textView(appName + " " + versionName() + " · 原生 Android", 11, cTx3, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(14), 0, 0);
         card.addView(ver, llp(MATCH, WRAP));
-        showSheetCard(card);
+        showSheetCard(card,active);
     }
 
     private void openLicenses(){
@@ -3641,15 +4202,24 @@ public class MainActivity extends Activity {
             }));
         }
         card.addView(makeSheetRow("compose", "新建对话", "", v -> { closeSheet(); newThread(); }));
+        if (!demoMode) {
         card.addView(makeSheetRow("link", "粘贴连接码或链接", "连接其他电脑或恢复跨网直连", v -> openPairing(null)));
         card.addView(makeSheetRow("globe", "连接设置", "查看网络、连接方式与中继选项", v->openConnectionSheet()));
         card.addView(makeSheetRow("refresh", "刷新连接", "重新读取电脑状态", v -> { closeSheet(); if(connection!=null)connection.reset(true);else loadState(); }));
+        } else card.addView(makeSheetRow("panel","离线模拟","",v->demoOptions()));
         card.addView(makeSheetRow("settings", "设置", "外观、名称、工作区与连接", v -> openSettingsSheet()));
         showSheetCard(card);
     }
     private void openPlusSheet() {
         if (isReadOnly()) return;
         LinearLayout card = sheetCard("添加文件与工具");
+        if(demoMode) {
+            card.addView(makeSheetRow("file","添加示例附件","本周工作记录.md",v->{
+                if(!draft().files.contains("本周工作记录.md"))draft().files.add("本周工作记录.md");
+                closeSheet();renderAttachments();
+            }));
+            card.addView(makeSheetRow("shield","模拟任务与审批","",v->demoOptions()));
+        } else {
         LinearLayout tiles = stack(false);
         String[][] items = {{"camera", "拍照"}, {"photo", "照片"}, {"file", "文件"}};
         for (String[] item : items) {
@@ -3672,6 +4242,7 @@ public class MainActivity extends Activity {
             draft().mode = draft().mode.isEmpty() ? "联网搜索" : "";
             closeSheet(); renderAttachments(); focusInput();
         }));
+        }
         card.addView(makeSheetRow("spark", "思考强度", modelShort() + " · " + effortLabel(effort), v -> openModelSheet(true)));
         card.addView(makeSheetRow("idea", "灵感与快捷指令", "", v -> openIdeas()));
         card.addView(makeSheetRow("library", "资料库", "", v -> { closeSheet(); openLibraryPage(); }));
@@ -3681,6 +4252,7 @@ public class MainActivity extends Activity {
 
     // ==================== 语音与文件上传 ====================
     private void startVoice() {
+        if(demoMode){toast("离线模拟不启动系统语音服务");return;}
         if (isReadOnly()) return;
         pickerTarget = draftOwner;
         try {
@@ -3869,7 +4441,7 @@ public class MainActivity extends Activity {
         final boolean files;
         final String[] categories;
         int category, tag;
-        LinearLayout filters, list;
+        LinearLayout list;
         EditText query;
         JSONObject data;
         Catalog(boolean files, int category) {
@@ -3883,15 +4455,10 @@ public class MainActivity extends Activity {
             head.removeViewAt(head.getChildCount()-1);
             head.addView(action("refresh", "刷新列表", v -> new Catalog(files, category).open(true)));
             query = searchBox(pageFilters, "搜索文件名或路径", this::render);
-            filters = stack(false);
-            pageFilters.addView(filters, llpMargin(MATCH, WRAP, 2, 2, 2, 6));
-            updateTabs();
+            pageFilters.addView(tabs(categories,category,index -> {
+                category = index; render();
+            }),llpMargin(MATCH,WRAP,2,2,2,6));
             apiGet("/api/library" + (reload ? "?refresh=1" : ""), this);
-        }
-        void updateTabs() {
-            tabs(filters, categories, category, index -> {
-                category = index; updateTabs(); render();
-            });
         }
         @Override public void onOk(JSONObject j) {
             if (pageVersion != tag) return;

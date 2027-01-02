@@ -65,9 +65,21 @@ final class Glyph extends View {
         c.scale(scale, scale);
         c.translate(-12, -12);
         pen.setStyle(Paint.Style.STROKE);
-        pen.setStrokeWidth(1.8f);
+        pen.setStrokeWidth(1.7f);
         pen.setColor(tint);
         switch (icon) {
+            case "sidebar":
+                c.drawRoundRect(2.5f,3.5f,21.5f,20.5f,3,3,pen);
+                line(c,9,4,9,20); break;
+            case "effort":
+                pen.setStrokeWidth(2.4f);
+                line(c,4,18,4,16);line(c,9.3f,18,9.3f,12);line(c,14.6f,18,14.6f,8);line(c,20,18,20,4);break;
+            case "panel":
+                c.drawRoundRect(2,3,22,17,3,3,pen);line(c,12,17,12,21);line(c,8,21,16,21);break;
+            case "chat":
+                path.rewind();path.moveTo(4,16);path.cubicTo(-1,9,4,3,12,3);
+                path.cubicTo(25,3,25,20,12,20);path.lineTo(8,19.5f);path.lineTo(3,21);
+                path.close();c.drawPath(path,pen);break;
             case "shield":
                 path.rewind();path.moveTo(12,2);path.lineTo(20.6f,5.3f);path.lineTo(20.6f,11.1f);
                 path.quadTo(20.2f,18.3f,12,22);path.quadTo(3.8f,18.3f,3.4f,11.1f);
@@ -114,6 +126,7 @@ final class Glyph extends View {
             case "archive": c.drawRoundRect(2,3.5f,22,8,1.5f,1.5f,pen);line(c,4,8,4,19,6,21,18,21,20,19,20,8);line(c,10,12,14,12);break;
             case "restore": line(c,3,5,3,12,10,12);c.drawArc(3.5f,4,20.5f,21,185,295,false,pen);break;
             case "refresh": c.drawArc(3,3,21,21,-25,275,false,pen);line(c,21,3,21,9,15,9);break;
+            case "reset": c.drawArc(4,4,20,20,-68,298,false,pen);line(c,15,2,13,4.5f,16,7);break;
             case "link": c.save();c.rotate(-45,12,12);c.drawArc(1.5f,7.5f,10.5f,16.5f,90,180,false,pen);line(c,6,7.5f,9,7.5f);line(c,6,16.5f,9,16.5f);c.drawArc(13.5f,7.5f,22.5f,16.5f,-90,180,false,pen);line(c,15,7.5f,18,7.5f);line(c,15,16.5f,18,16.5f);line(c,8,12,16,12);c.restore();break;
             case "scan":for(int i=0;i<4;i++){line(c,3,8,3,3,8,3);c.rotate(90,12,12);}line(c,6,12,18,12);break;
             case "code":line(c,7,6,1.5f,12,7,18);line(c,17,6,22.5f,12,17,18);line(c,14,4,10,20);break;

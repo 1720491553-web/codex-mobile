@@ -16,6 +16,27 @@ final class SystemBars {
         window.setStatusBarColor(statusColor);
         window.setNavigationBarColor(navigationColor);
         View decor = window.getDecorView();
+        android.view.Display display = decor.getDisplay();
+        if (display == null) display = window.getWindowManager().getDefaultDisplay();
+        if (display != null) {
+            android.view.Display.Mode current = display.getMode();
+            float hz = 0;
+            for (android.view.Display.Mode mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == current.getPhysicalHeight()) {
+                    float rate = mode.getRefreshRate();
+                    if (Build.VERSION.SDK_INT >= 34) rate = Math.min(rate,120);
+                    if (rate <= 120.1f) hz = Math.max(hz,rate);
+                }
+            }
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            // Leave single-rate displays and display resolution under system control.
+            float preferred = hz > 60.1f ? hz : 0f;
+            if (attrs.preferredRefreshRate != preferred) {
+                attrs.preferredRefreshRate = preferred;
+                window.setAttributes(attrs);
+            }
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController controller = decor.getWindowInsetsController();
             if (controller != null) {
