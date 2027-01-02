@@ -10,7 +10,8 @@ param(
     [string]$Keystore = $env:CODEX_MOBILE_KEYSTORE,
     [string]$KeyAlias = 'codexmobile',
     [switch]$Unsigned,
-    [switch]$TestPackage
+    [switch]$TestPackage,
+    [switch]$OfflinePreview
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -39,7 +40,10 @@ $xml = [xml](Get-Content -Raw -LiteralPath $manifest -Encoding UTF8)
 $release = $xml.manifest.versionName
 if ($release -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected semantic version in AndroidManifest.xml' }
 $package = $xml.manifest.package
-if ($TestPackage) {
+if ($OfflinePreview) {
+    $TestPackage = $true
+    $package += '.studio'
+} elseif ($TestPackage) {
     # The offline preview must never be replaced by a build with network access.
     if ($xml.manifest.'uses-permission' | Where-Object { $_.name -eq 'android.permission.INTERNET' }) { $package += '.test' }
     else { $package += '.qa' }
@@ -71,16 +75,25 @@ try {
     if ($TestPackage) {
         # A side-by-side QA install must also use a separate content-provider authority.
         $qaXml = (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8).Replace('com.xiaoyu.codexmobile.captures', "$package.captures")
+        if ($OfflinePreview) {
+            $preview = [xml]$qaXml
+            foreach ($permission in @($preview.SelectNodes('/manifest/uses-permission'))) {
+                [void]$preview.manifest.RemoveChild($permission)
+            }
+            [void]$preview.manifest.application.SetAttribute('label','http://schemas.android.com/apk/res/android','Codex 远程 · 离线预览')
+            $qaXml = $preview.OuterXml
+        }
         $manifest = Join-Path $work 'AndroidManifest.xml'
         [IO.File]::WriteAllText($manifest, $qaXml, [Text.UTF8Encoding]::new($false))
     }
     # Binary distributions carry their third-party license texts inside the APK.
     $legal = Join-Path $work 'assets\licenses'
     New-Item -ItemType Directory -Path $legal -Force | Out-Null
-    foreach ($notice in @('LICENSE','licenses/v1.8.0-MIT.txt','licenses/Apache-2.0.txt','licenses/webrtc-sdk-MIT.txt','licenses/WebRTC-notices.txt')) {
+    $notices = @('LICENSE','licenses/v1.8.0-MIT.txt','licenses/Apache-2.0.txt','licenses/webrtc-sdk-MIT.txt','licenses/WebRTC-notices.txt')
+    foreach ($notice in $notices) {
         Copy-Item -LiteralPath (Join-Path $root $notice) -Destination $legal
     }
-    $link = @('link','-A','assets','-o','base.apk','-I',$AndroidJar,'--manifest',$manifest,'--java','gen','res.zip','--auto-add-overlay')
+    $link = @('link','-o','base.apk','-I',$AndroidJar,'--manifest',$manifest,'--java','gen','res.zip','--auto-add-overlay')
     if ($TestPackage) { $link += @('--rename-manifest-package',$package) }
     Invoke-AndroidBuildStep $aapt $link
     $jar = Join-Path $Jdk 'bin\jar.exe'
@@ -97,7 +110,12 @@ try {
     Invoke-AndroidBuildStep $jar @('cf','classes.jar','-C','classes','.')
     Invoke-AndroidBuildStep (Join-Path $BuildTools 'd8.bat') @('--lib',$AndroidJar,'--min-api','26','--output','dex','classes.jar',$Zxing,$rtcJar)
     Copy-Item -LiteralPath 'base.apk' -Destination 'packed.apk'
-    Invoke-AndroidBuildStep $jar @('uf','packed.apk','-C','dex','classes.dex','-C','.', 'lib')
+    # jar uses forward slashes for nested assets even on Windows.
+    Invoke-AndroidBuildStep $jar @('uf','packed.apk','-C','dex','classes.dex','-C','.', 'lib','-C','.', 'assets')
+    $entries = Invoke-AndroidBuildStep $jar @('tf','packed.apk')
+    foreach ($notice in $notices) {
+        if ($entries -cnotcontains "assets/licenses/$(Split-Path -Leaf $notice)") { throw "Missing APK notice: $notice" }
+    }
     $align = Join-Path $BuildTools 'zipalign.exe'
     Invoke-AndroidBuildStep $align @('-f','4','packed.apk','aligned.apk')
     $apk = 'aligned.apk'
@@ -116,7 +134,10 @@ try {
     $info = $details | Select-Object -First 1
     if (!$info.Contains("name='$package'") -or !$info.Contains("versionName='$release'") -or !$info.Contains("versionCode='$($xml.manifest.versionCode)'")) { throw 'APK manifest mismatch' }
     if ($Abi -ne 'universal') { $suffix += '-' + $Abi }
-    if ($TestPackage) { $suffix += '-qa' }
+    if ($OfflinePreview) {
+        if ($details -match '^uses-permission') { throw 'Unexpected permission in offline preview' }
+        $suffix += '-offline'
+    } elseif ($TestPackage) { $suffix += '-qa' }
     $outDir = if ($TestPackage -or $Unsigned) { $buildRoot } else { $root }
     $target = Join-Path $outDir "Codex 远程-v$release$suffix.apk"
     Copy-Item -LiteralPath $apk -Destination $target -Force

@@ -1,14 +1,25 @@
-# Codex 远程 2.0.0 · 桌面与手机换代版
+# Codex 远程
 
 > **作者没有 iOS 设备，iOS 版本未经真机验证，不保证可以正常使用。**
 
-在电脑上打开 Codex 远程，手机就能继续会话、看任务进度、核对命令和文件修改。2.0.0 将电脑端配对和设备管理迁入独立原生窗口。旧插件版本停止维护。
+在电脑上启动 Codex 远程，用手机扫码配对，就能继续会话、查看任务进度、核对命令和文件修改。Android 2.1.0 更新了聊天界面与思考强度选择。桌面端继续使用 2.0.0，旧插件版本已停止维护。
 
-[下载与版本记录](https://github.com/1720491553-web/codex-mobile/releases) · [使用说明](https://github.com/1720491553-web/codex-mobile#远程连接) · [Codex 工作台](https://github.com/1720491553-web/codex-workbench)
+[下载 Android 2.1.0 正式 APK](https://github.com/1720491553-web/codex-mobile/releases/download/v2.1.0/CodexRemote-2.1.0-Android.apk) · [Windows、macOS 和 Linux 安装包](https://github.com/1720491553-web/codex-mobile/releases/tag/v2.0.0) · [使用说明](#首次使用与升级) · [Codex 工作台](https://github.com/1720491553-web/codex-workbench)
+
+## Android 2.1.0
+
+<img src="android-2.1.0.png" width="660" alt="浅色与深色聊天界面，输入栏上方显示 Persistent 思考强度和模型选择浮窗。截图使用离线示例数据。">
+
+- **选择强度**　点输入栏里的模型名称，拖动滑条预览各档，松手后提交。支持 Persistent 的模型会显示 `∞`。按住约 1.3 秒，等进度环走满再松手。提前松手会保留原档位。
+- **切换模型**　点浮窗里的模型名称查看模型和渠道。如果新模型不支持原档位，请在滑条上重新选择。
+- **调整外观**　在「设置」中选择浅色、深色或跟随系统。界面材质可选液态玻璃、加深玻璃和实色。需要简化过渡时可打开「减少动态效果」。
+- **预览操作**　在配对页点「体验离线模拟」，或在设置中打开「离线模拟」，就能用示例会话试用流式回复、模型切换和审批，无需连接电脑。
+
+[查看 2.1.0 更新说明、校验值与测试范围](https://github.com/1720491553-web/codex-mobile/releases/tag/v2.1.0)
+
+## 会话与授权
 
 ![Android 文件修改和长命令的授权面板](https://raw.githubusercontent.com/1720491553-web/codex-mobile/main/approval.png)
-
-## 这次更新
 
 - 电脑端在一个窗口里显示二维码、已配对设备、连接状态和待确认操作。可以单独撤销一台设备的访问权限。
 - Android 在底部面板展示操作内容和授权范围。长命令可以滚动查看，底部按钮始终可见。点「稍后」可从「等待确认」重新进入。通知栏显示思考、执行命令、修改文件、等待确认、完成与失败。
@@ -23,7 +34,7 @@
 4. **使用**　打开会话，选择模型和思考强度，发送消息。核对审批卡中的命令、目录和权限范围后再决定是否允许。五分钟未处理的审批会自动拒绝。
 5. **离线体验**　电脑点「打开离线模拟」，手机点「体验离线模拟」。两边各自在本机演示，无需模型额度。模拟二维码仅用于桌面自测。
 
-Windows 安装程序未进行代码签名。桌面使用回环模拟服务做了启动与流程测试，Android 在雷电 Android 14 的独立测试包上验证。macOS、Linux 和 iOS 构建仍需对应平台确认。项目不提供模型、账号或额度。
+Windows 安装程序未进行代码签名。Android 2.1.0 的界面和手势在雷电 Android 14 的独立离线包上验证，尚未在真机上验证覆盖升级或真实远程连接。设备支持时应用会请求最高 120 Hz，实际流畅度取决于设备和系统。项目不提供模型、账号或额度。
 
 
 ## 运行与数据
@@ -67,8 +78,10 @@ Android 使用 JDK 17、Gradle 8.9、SDK 35。在仓库根目录运行 gradle -p
 本机也可以使用已生成的未签名 APK 构建并校验未签名 AAB。请准备 [Google bundletool 1.18.3](https://github.com/google/bundletool/releases/tag/1.18.3)，把 Java 和 aapt2 加入 PATH。脚本会核对工具哈希、运行 validate 并检查许可文件。
 
 ~~~sh
-python android/build_bundle.py "android/build/Codex 远程-v2.0.0-unsigned.apk" --bundletool bundletool-all-1.18.3.jar --output "android/build/Codex 远程-未签名.aab"
+python android/build_bundle.py "android/build/Codex 远程-v2.1.0-unsigned.apk" --bundletool bundletool-all-1.18.3.jar --output "android/build/Codex 远程-未签名.aab"
 ~~~
+
+使用 JDK 17 和 Node.js，在仓库根目录运行 `node tests/android/run-files.js` 可离线验证滑条手势、流式文本、文件与同步逻辑。Windows 构建脚本的 `-OfflinePreview` 选项生成独立包名 `com.xiaoyu.codexmobile.studio`，移除全部权限。为该包指定单独的测试签名，不要使用正式签名。
 
 iOS 使用 SwiftUI、VisionKit、Keychain 和 CryptoKit，要求 iOS 17 或更新版本。macOS 上安装 Xcode 和 XcodeGen 后运行 bash ios/build.sh，脚本从 ios/project.yml 生成 Xcode 工程并导出未签名 .app.zip。安装真机需要用 Xcode 设置开发团队、唯一标识和签名后再归档。iOS 暂用定时同步，支持局域网和加密中继，暂不支持 WebRTC。未签名包仅供 CI 验证。
 
