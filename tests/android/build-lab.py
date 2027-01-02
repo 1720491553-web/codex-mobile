@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(dir=out) as folder:
  live=os.environ.get('CODEX_LAB_LIVE')
  if live:
   assert live in ('lan','p2p','relay')
-  for name in ('PairingActivity','ScanActivity','PairingQr','Glyph','SystemBars','DeviceDownloads','FileContent','CaptureProvider','LiveCursor','ArtifactIndex'):
+  for name in ('PairingActivity','ScanActivity','PairingQr','Glyph','SystemBars','DeviceDownloads','FileContent','CaptureProvider','LiveCursor','ArtifactIndex','ProgressService','EffortSlider','EffortStops','GlassSurface','GlassTabs','OfflineChat','AnswerStream'):
    shutil.copyfile(root/rel/(name+'.java'),src/(name+'.java'))
   test=(root/rel/'MainActivity.java').read_text('utf-8-sig')
   block=(root/'tests/android/LiveDraw.java.inc').read_text('utf8').replace('LAB_PORT',str(port)).replace('LAB_TRANSPORT',live)

@@ -13,10 +13,14 @@ function run(name, args) {
 }
 try {
   run('javac', ['--release', '17', '-encoding', 'UTF-8', '-d', temp,
+    path.join(root, 'android/java/com/xiaoyu/codexmobile/AnswerStream.java'), path.join(__dirname,'AnswerStreamChecks.java'),
+    path.join(root, 'android/java/com/xiaoyu/codexmobile/EffortStops.java'), path.join(__dirname,'EffortChecks.java'),
     path.join(root, 'android/java/com/xiaoyu/codexmobile/ArtifactIndex.java'),path.join(__dirname,'ArtifactChecks.java'),
     path.join(root, 'android/java/com/xiaoyu/codexmobile/FileContent.java'), path.join(__dirname, 'FileChecks.java'),
     path.join(root, 'android/java/com/xiaoyu/codexmobile/PendingTasks.java'), path.join(__dirname, 'PendingChecks.java'),
     path.join(root, 'android/java/com/xiaoyu/codexmobile/LiveCursor.java'), path.join(__dirname,'LiveCursorChecks.java')]);
+  run('java', ['-cp', temp, 'com.xiaoyu.codexmobile.AnswerStreamChecks']);
+  run('java', ['-cp', temp, 'com.xiaoyu.codexmobile.EffortChecks']);
   run('java', ['-cp', temp, 'com.xiaoyu.codexmobile.ArtifactChecks']);
   run('java', ['-cp', temp, 'com.xiaoyu.codexmobile.LiveCursorChecks']);
   run('java', ['-cp', temp, 'com.xiaoyu.codexmobile.PendingChecks']);
